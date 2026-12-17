@@ -33,7 +33,7 @@ def _sentences(text):
         yield tail
 
 
-def wechat_bubbles(text):
+def wechat_bubbles(text, limit=MAX_BUBBLES):
     """Split short prose while keeping code blocks and ordered results readable."""
     text = text.strip().replace('\r\n', '\n').replace('\r', '\n')
     if not text:
@@ -48,6 +48,6 @@ def wechat_bubbles(text):
             bubbles[-1] += ' ' + part
         else:
             bubbles.append(part)
-    if len(bubbles) > MAX_BUBBLES:
-        bubbles[MAX_BUBBLES - 1:] = [' '.join(bubbles[MAX_BUBBLES - 1:])]
+    if len(bubbles) > limit:
+        bubbles[limit - 1:] = [' '.join(bubbles[limit - 1:])]
     return bubbles

@@ -1,6 +1,8 @@
 """Connect the packaged Windows transport to Webrige's local service."""
 
 import os
+import json
+import sqlite3
 import _thread
 from contextvars import ContextVar
 from hashlib import sha256
@@ -16,9 +18,10 @@ DATA = Path(os.environ['WEBRIGE_BRIDGE_DATA'])
 STATE = Path(os.environ.get('WEBRIGE_STATE') or DATA.parent.parent)
 SETTINGS = Path(os.environ.get('WEBRIGE_SETTINGS') or STATE / 'settings.json')
 DELIVERY_ID = ContextVar('delivery_id', default=None)
+TEXT_WINDOW = ContextVar('text_window', default=None)
 sys.path.insert(0, str(ROOT))
 from attachments import fingerprint, make_directory
-from conversation import group_mentions_only, routes, settings_at
+from conversation import group_mentions_only, routes, settings_at, option
 from media_features import asr_runtime, section, sticker_enabled
 from wechat_accounts import account_directory
 sys.path[:0] = [str(ROOT / 'bridge'), str(ROOT / 'examples')]
@@ -67,7 +70,76 @@ class WebrigeBridge(BridgeRuntime):
     def make_listener(self, listener_type):
         from live_listener import LiveListener
 
-        return LiveListener(self.db, bridge.START_TS, interval=0.4)
+        self.pending = DATA / ('pending-' + sha256(self.db.wxid.encode()).hexdigest() + '.sqlite3')
+        self.followups = {}
+        self.followup_lock = threading.Lock()
+        with sqlite3.connect(self.pending) as db:
+            db.execute('CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY, payload TEXT, created INTEGER)')
+            db.execute('PRAGMA secure_delete=ON')
+            expired = db.execute('DELETE FROM inbox WHERE created < ?', (time.time() - 86400,)).rowcount
+            if expired:
+                print(f'WEBRIGE: 已过期的未接收消息 {expired} 条，未自动重放。', flush=True)
+        self.retry_wake = threading.Event()
+        self.post_lock = threading.Lock()
+        threading.Thread(target=self.retry_pending, daemon=True, name='wechat-inbox').start()
+        threading.Thread(target=self.backfill_history, daemon=True, name='wechat-history').start()
+        def file_chats():
+            return [chat for chat, rule in routes(settings_at(SETTINGS), self.db.wxid).items()
+                    if rule.get('enabled', True)]
+        return LiveListener(self.db, bridge.START_TS, interval=0.4, file_chats=file_chats)
+
+    def backfill_history(self):
+        from receiver_mixin import parse_quote_content, quote_content_text
+        for chat, rule in routes(settings_at(SETTINGS), self.me).items():
+            if (not chat.endswith('@chatroom') or not rule.get('enabled', True)
+                    or rule.get('recordGroup') is not True or rule.get('backfillGroup') is not True):
+                continue
+            try:
+                items = []
+                for msg in reversed(self.db.get_messages(chat, limit=100)):
+                    sender = msg.get('sender_username')
+                    created = msg.get('create_time') or 0
+                    if (not sender or sender == self.me or created >= int(bridge.START_TS)
+                            or time.time() - created > 30 * 86400 or rule.get('sender') not in (None, '', sender)):
+                        continue
+                    content = bridge._GROUP_SENDER_PREFIX_RE.sub('', msg.get('content') or '', count=1).strip()
+                    if msg.get('type') != '文本':
+                        content = quote_content_text(parse_quote_content(content)) or '[%s]' % msg.get('type')
+                    items.append(dict(sender=sender, name=self.db.get_nickname(sender) or '微信联系人',
+                                      text=content[:2000], created=created,
+                                      source='%s:%s:%s' % (chat, msg.get('shard') or '', msg['local_id'])))
+                if items:
+                    from runtime_kernel_api import KernelApi
+                    api = KernelApi(bridge.LOCAL_HTTP, self.bot_url.rsplit('/webhook', 1)[0], self.token)
+                    api.post('/api/wechat/history', json={'account': self.me, 'chat': chat, 'items': items})
+            except Exception as exc:
+                print('WEBRIGE: 未能补录最近群消息 ' + type(exc).__name__, flush=True)
+
+    def retry_pending(self):
+        while True:
+            self.retry_wake.clear()
+            try:
+                self.flush_pending()
+            except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
+                print('WEBRIGE: 微信收件队列异常 ' + type(exc).__name__, flush=True)
+            self.retry_wake.wait(5)
+
+    def flush_pending(self):
+        from runtime_kernel_api import KernelApi, KernelApiError
+        api = KernelApi(bridge.LOCAL_HTTP, self.bot_url.rsplit('/webhook', 1)[0], self.token)
+        with self.post_lock, sqlite3.connect(self.pending) as db:
+            db.execute('PRAGMA secure_delete=ON')
+            while True:
+                row = db.execute('SELECT id,payload FROM inbox ORDER BY rowid LIMIT 1').fetchone()
+                if not row:
+                    return
+                try:
+                    api.post('/webhook/wechat', json=json.loads(row[1]), timeout=10)
+                except (KernelApiError, ValueError):
+                    bridge.log_throttled('inbox-retry', '内核未确认接收，消息已保留并等待重试。', ttl=30)
+                    return
+                db.execute('DELETE FROM inbox WHERE id=?', (row[0],))
+                db.commit()
 
     def _pat_feature_on(self):
         return settings_at(SETTINGS).get('patEnabled') is True
@@ -76,7 +148,33 @@ class WebrigeBridge(BridgeRuntime):
         selected = account_directory(settings_at(SETTINGS))
         if not selected or selected != self.db.account or not super().account_send_allowed(where, engine):
             return False
-        return self._window_account_matches(self.ACCOUNT.get('pid')) is True
+        # The parent verifies the current HWND and its PID every time. Only
+        # reuse the expensive open-file evidence inside this one send attempt.
+        proof = TEXT_WINDOW.get()
+        pid = self.ACCOUNT.get('pid')
+        if proof is None:
+            return self._window_account_matches(pid) is True
+        def identity():
+            return (self.db, self.db.account, self.db.wxid, self.db.account_dir,
+                    self.ACCOUNT.get('hwnd'), self.ACCOUNT.get('pid'), self.ACCOUNT.get('verified'))
+        key = identity()
+        if (not pid or not self.ACCOUNT.get('hwnd') or not self.ACCOUNT.get('verified')
+                or not self.wechat_window_alive()):
+            return False
+        if proof and proof[0] != key:
+            return False
+        if proof and time.monotonic() < proof[1]:
+            return True
+        start = time.monotonic()
+        valid = self._window_account_matches(pid) is True
+        elapsed = time.monotonic() - start
+        bridge.log('[delivery] stage=account elapsed_ms=%d verified=%s' % (elapsed * 1000, valid))
+        if (not valid or key != identity() or selected != account_directory(settings_at(SETTINGS))
+                or not self.wechat_window_alive() or not super().account_send_allowed(where, engine)
+                or key != identity()):
+            return False
+        proof[:] = [key, time.monotonic() + 4.0]
+        return True
 
     def send_policy_allows(self, chat_username, chat_display_name):
         identifier = DELIVERY_ID.get()
@@ -84,9 +182,12 @@ class WebrigeBridge(BridgeRuntime):
                 and super().send_policy_allows(chat_username, chat_display_name))
 
     def attachment_kind(self, msg):
+        from live_listener import is_file
+        if msg.get('local_type', msg.get('type_code')) == (57 << 32) | 49:
+            return ''
         if msg.get('type') == '图片':
             return 'image'
-        if msg.get('type') == '文件' or msg.get('local_type') == (6 << 32) | 49:
+        if is_file(msg):
             return 'file'
         return ''
 
@@ -101,25 +202,42 @@ class WebrigeBridge(BridgeRuntime):
         def collect():
             media = self._get_media()
             if kind == 'image':
-                for tier in ('full', 'best'):
-                    image = media.download_image(chat, lid, save_dir=str(dest), shard=shard, tier=tier)
-                    if image:
-                        return image, ''
+                deadline = time.monotonic() + option(settings_at(SETTINGS), 'imageWait', 12, 0, 30)
+                delay = 0.35
+                while True:
+                    for tier in ('full', 'best'):
+                        try:
+                            image = media.download_image(chat, lid, save_dir=str(dest), shard=shard, tier=tier)
+                            if image and Path(image).is_file() and Path(image).stat().st_size:
+                                return image, ''
+                        except (OSError, RuntimeError, ValueError):
+                            pass
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        break
+                    time.sleep(min(delay, left))
+                    delay = min(2, delay * 2)
+                if msg.get('quoted'):
+                    return None
                 raw = self.image_ui_fallback(msg)
                 if raw and len(raw) <= 8 * 1024 * 1024:
                     target = dest / '微信图片.jpg'
                     target.write_bytes(raw)
                     return str(target), ''
             else:
-                for delay in (0, 0.5, 1.5, 3):
+                for delay in (0, 0.5, 1.5, 3, 4, 4, 4):
                     time.sleep(delay)
-                    path = media.download_file(chat, lid, save_dir=str(dest), shard=shard)
+                    try:
+                        path = media.download_file(chat, lid, save_dir=str(dest), shard=shard)
+                    except (OSError, sqlite3.Error):
+                        continue
                     if path:
                         name = Path(path).name.removeprefix(f'{chat}_{lid}_')
                         return path, name
             return None
 
-        outcome = run_media_with_timeout(collect, '图片' if kind == 'image' else '文件', msg, bridge.log, timeout=20)
+        timeout = max(20, option(settings_at(SETTINGS), 'imageWait', 12, 0, 30) + 8) if kind == 'image' else 20
+        outcome = run_media_with_timeout(collect, '图片' if kind == 'image' else '文件', msg, bridge.log, timeout=timeout)
         if outcome:
             path, name = outcome
             path, _ = fingerprint(path, cache)
@@ -144,9 +262,37 @@ class WebrigeBridge(BridgeRuntime):
                 not created or created < int(bridge.START_TS) or time.time() - created > bridge.STALE_AFTER):
             return
         if (not event and mtype not in ('文本', '引用', '引用消息', '语音', '表情', '动画表情')
-                and not self.attachment_kind(msg)):
+                and not self.attachment_kind(msg) and not (mtype == '文件/链接/卡片' and '<refermsg' in raw)):
             return
-        self.pipeline.submit(chat, self.forward, dict(msg), chat, sender, event)
+        # Listener already serializes callbacks per chat. Persist before its
+        # watermark advances instead of pushing into the lossy batching queue.
+        self.forward(dict(msg), chat, sender, event)
+
+    def quoted_file(self, chat, sender, server_id):
+        from live_listener import FILE_CODE, is_file
+        if not server_id or not server_id.isdecimal() or len(server_id) > 19 or not 0 < int(server_id) < 2**63:
+            return None
+
+        def lookup(tables):
+            rows = self.db._shard_rows(tables, 'WHERE server_id=? AND local_type IN (49, ?)',
+                                       (int(server_id), FILE_CODE), per_shard_limit=2)
+            if len(rows) == 1:
+                return self.db._msg_row_to_dict(rows[0], self.db._shard_maps(tables))
+
+        original = self.db._run_msg_query(chat, lookup)
+        if not original or original.get('sender_username') != sender or not is_file(original):
+            return None
+        return self.get_attachment(dict(original, username=chat, quoted=True), 'file')
+
+    def quoted_image(self, chat, server_id):
+        if not server_id or not server_id.isdecimal() or len(server_id) > 19 or not 0 < int(server_id) < 2**63:
+            return None
+        rows = self.db._run_msg_query(chat, lambda tables: self.db._shard_rows(
+            tables, 'WHERE server_id=? AND local_type=3', (int(server_id),), per_shard_limit=2))
+        if not rows or len(rows) != 1:
+            return None
+        return self.get_attachment(dict(username=chat, local_id=rows[0]['local_id'],
+                                        shard=rows[0]['shard'], quoted=True), 'image')
 
     def forward(self, msg, chat, sender, pat_event=None):
         from receiver_mixin import parse_quote_content, quote_content_text
@@ -161,6 +307,8 @@ class WebrigeBridge(BridgeRuntime):
         attachment = None
         route_probe = False
         kind = self.attachment_kind(msg)
+        quote = None
+        allowed = rule and rule.get('enabled', True) and (not rule.get('sender') or rule['sender'] == sender)
         if pat_event:
             names = self._pat_self_names(chat)
             if (not self._pat_feature_on() or not targets_self(pat_event, names)
@@ -172,7 +320,7 @@ class WebrigeBridge(BridgeRuntime):
             if not rule or not rule.get('enabled', True) or (rule.get('sender') and rule['sender'] != sender):
                 route_probe = True
                 content = '收到未开放处理的微信媒体消息。'
-            elif not kind and mention_required:
+            elif not kind and mention_required and msg.get('type') == '语音':
                 return
             elif kind:
                 try:
@@ -183,38 +331,93 @@ class WebrigeBridge(BridgeRuntime):
                     content = '收到微信' + ('图片' if kind == 'image' else '文件') + '附件。'
                 else:
                     print('WEBRIGE: 附件读取未完成，请确认微信已下载对应消息。', flush=True)
-                    if mention_required:
+                    if mention_required and kind != 'file':
                         return
-                    content = '微信发来了一条附件消息，但桥接未取得文件。请如实告知用户，等待重新发送。'
+                    content = '微信收到了附件消息，但没有取得文件。请在电脑微信完成下载，再引用原消息追问。'
             elif msg.get('type') == '语音':
                 content = self.transcribe_voice(msg)
             else:
-                if section(settings, 'stickers').get('collect') is True:
-                    from emoji_vision import load_preview, save_original
-                    folder = STATE / 'stickers' / '收到的表情包'
-                    load_preview(self.db.account_dir, msg.get('content'), allow_network=False,
-                                 on_original=lambda raw, image_format: save_original(str(folder), raw, image_format))
-                return
+                from emoji_vision import load_preview, save_original
+                collect = section(settings, 'stickers').get('collect') is True
+                recognize = settings.get('recognizeStickers') is True
+                if not (collect or recognize):
+                    return
+                folder = STATE / 'stickers' / '收到的表情包'
+                save = lambda raw, fmt: save_original(str(folder), raw, fmt)
+                preview = load_preview(self.db.account_dir, msg.get('content'), allow_network=False,
+                                       on_original=save if collect else None)
+                if not recognize:
+                    return
+                kind = 'image'
+                content = '收到微信表情，未能读取画面，请勿猜测。'
+                if preview:
+                    target = make_directory(DATA / 'media-cache' / sha256(preview[0]).hexdigest()) / '表情.png'
+                    target.write_bytes(preview[0])
+                    attachment = {'path': str(target), 'name': target.name}
+                    content = '收到微信表情。'
         elif msg.get('type') != '文本':
-            quote = parse_quote_content(content)
-            content = quote_content_text(quote) if quote else ''
+            parsed = parse_quote_content(content, include_file=True)
+            quote = parsed[:4] if parsed else None
+            if parsed and parsed[4] is not None:
+                kind = 'file'
+                content = '（引用了文件）' + quote[2]
+            else:
+                content = quote_content_text(quote) if quote else ''
         if not content:
             return
         display = self.db.get_nickname(sender) or '微信联系人'
         if not pat_event and bridge.is_system_notice(chat, display, content):
             return
-        mention = bool(group and not pat_event and ('@' in content or '＠' in content) and bridge.mention_meta.group_addressed(
-            self.db, chat, msg, content, self.self_identity_ids(), lambda: self._pat_self_names(chat)))
+        addressed_text = quote[2] if quote else content
+        names = self._pat_self_names(chat) if group and ('@' in addressed_text or '＠' in addressed_text) else []
+        mention = bool(group and not pat_event and bridge.mention_meta.group_addressed(
+            self.db, chat, msg, addressed_text, self.self_identity_ids(), lambda: names))
+        address_name = max((n for n in names if n and addressed_text[1:].casefold().startswith(n.casefold())),
+                           default='', key=len)
+        if (allowed and mention_required and (not kind or quote) and rule.get('recordGroup') is not True
+                and not pat_event):
+            from conversation import strip_address
+            now = time.monotonic()
+            with self.followup_lock:
+                key = (chat, sender)
+                self.followups = {k: expiry for k, expiry in self.followups.items() if expiry > now}
+                if not mention and key not in self.followups:
+                    return
+                if mention and not quote and not strip_address(content, [address_name]):
+                    self.followups[key] = now + option(settings, 'mentionWait', 15, 0, 60)
+        if quote and kind == 'file' and allowed and (not mention_required or mention):
+            try:
+                attachment = self.quoted_file(chat, sender, parsed[4])
+            except (OSError, RuntimeError, ValueError, sqlite3.Error):
+                attachment = None
+            if not attachment:
+                content = '（未取得当前发送者引用的文件，请确认原件已下载）' + quote[2]
+        if quote and quote[3] is not None and allowed and (not mention_required or mention):
+            kind = 'image'
+            try:
+                attachment = self.quoted_image(chat, quote[3])
+            except (OSError, RuntimeError, ValueError, sqlite3.Error):
+                attachment = None
+            content = quote_content_text(quote, None if attachment else '')
         payload = {'account_id': self.db.wxid, 'chat_id': chat, 'sender_id': sender, 'senderName': display,
                    'text': content, 'at_me': bool(mention),
                    'message_kind': 'pat' if pat_event else 'text' if msg.get('type') == '文本' else 'other',
-                   'attachment': attachment, 'attachment_only': bool(kind), 'attachment_kind': kind,
+                   'attachment': attachment, 'attachment_only': bool(kind and not quote), 'attachment_kind': kind,
+                   'address_name': address_name,
                    'route_probe': route_probe,
                    'chat_title': self.display_name(chat),
                    'created_at': msg.get('create_time'),
                    'msg_id': '%s:%s:%s' % (chat, msg.get('shard') or '', msg['local_id'])}
-        bridge.LOCAL_HTTP.post(self.bot_url, json=payload,
-                               headers={'x-bot-token': self.token, 'x-whale-bridge': '1'}, timeout=5)
+        if not allowed and (group or chat != sender or chat not in {
+                ((settings.get('approvalContacts') or {}).get(self.db.wxid) or {}).get('id'),
+                (settings.get('approvalContact') or {}).get('id')}):
+            payload.update(text='未接入的微信消息', route_probe=True)
+        with sqlite3.connect(self.pending) as db:
+            db.execute('INSERT OR IGNORE INTO inbox VALUES(?,?,?)',
+                       (payload['msg_id'], json.dumps(payload, ensure_ascii=False), int(time.time())))
+        if kind == 'file' and allowed:
+            print('WEBRIGE: 微信文件已入队，' + ('已取得原件。' if attachment else '未取得原件。'), flush=True)
+        self.retry_wake.set()
 
     def care_watch(self):
         pass
@@ -254,11 +457,16 @@ class WebrigeBridge(BridgeRuntime):
         return bool(generation and self.sticker_config_now() and self.media_allowed(job_id or generation))
 
     def media_allowed(self, identifier):
-        try:
-            return self.delivery_api.post('/api/reminders/permission', json={'id': identifier}, timeout=3,
-                                          require_ok=False).get('ok') is True
-        except Exception:
-            return False
+        from runtime_kernel_api import KernelApiError
+        for attempt in range(2):
+            try:
+                return self.delivery_api.post('/api/reminders/permission', json={'id': identifier}, timeout=3,
+                                              require_ok=False).get('ok') is True
+            except KernelApiError:
+                if not attempt:
+                    time.sleep(.2)
+        print('WEBRIGE: 内核两次未确认本次发送权限，本次未放行。', flush=True)
+        return False
 
     def publish_moment(self, identifier, text):
         from moments_worker import publish_isolated
@@ -310,8 +518,16 @@ class WebrigeBridge(BridgeRuntime):
                 if not self.media_allowed(identifier):
                     return False
                 if kind == 'file':
-                    result = self.send_sticker(text, name, target, job_id=identifier,
-                                               attachment_root=str(STATE / 'outbox'), attachment_validate=fingerprint)
+                    from sender_mixin import _WrgGuiMutex
+                    with _WrgGuiMutex(15000) as mutex:
+                        if not mutex.handle:
+                            return SendResult('not_sent', 'window_not_ready')
+                        token = TEXT_WINDOW.set([])
+                        try:
+                            result = self.send_sticker(text, name, target, job_id=identifier,
+                                                       attachment_root=str(STATE / 'outbox'), attachment_validate=fingerprint)
+                        finally:
+                            TEXT_WINDOW.reset(token)
                     status = result['status']
                     print('WEBRIGE: 文件发送回执 ' + status, flush=True)
                     if status == 'unconfirmed':
@@ -333,17 +549,38 @@ class WebrigeBridge(BridgeRuntime):
                 baseline = watermark(db, target)
             except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
                 pass
-            outcome = _owned_reminder_send(self.send_text, (text, name, target), target, text)
+            def submit():
+                token = TEXT_WINDOW.set([])
+                started = time.monotonic()
+                try:
+                    return _owned_reminder_send(self.send_text, (text, name, target), target, text)
+                finally:
+                    TEXT_WINDOW.reset(token)
+                    bridge.log('[delivery] stage=text elapsed_ms=%d' % ((time.monotonic() - started) * 1000))
+            outcome = submit()
+            if outcome is False:
+                first = last_result()
+                if (first and first.status == 'not_sent' and not first.may_have_sent
+                        and first.reason in ('uia_tree_not_ready', 'uia_unavailable', 'uia_foreground_unavailable',
+                                             'uia_editor_focus_unavailable', 'uia_clipboard_unavailable')
+                        and self.media_allowed(identifier)):
+                    print('WEBRIGE: 尚未输入，重新定位前台会话一次。原因 ' + first.reason, flush=True)
+                    time.sleep(0.15)
+                    if self.db is db and self.display_name(target) == name and self.media_allowed(identifier):
+                        outcome = submit()
             if outcome is False:
                 result = last_result()
-                if result and result.reason in ('uia_unavailable', 'uia_foreground_unavailable', 'uia_clipboard_unavailable',
+                if result and result.reason in ('uia_tree_not_ready', 'uia_unavailable', 'uia_foreground_unavailable', 'uia_clipboard_unavailable',
                                                 'uia_editor_focus_unavailable', 'uia_editor_changed'):
                     return result
             if baseline is not None and isinstance(outcome, SendResult) and outcome.may_have_sent:
+                started = time.monotonic()
                 with self.send_lock:
                     proof = confirm_delivery(db, target, baseline, identity,
                                              lambda: self.db is db and self.media_allowed(identifier),
                                              timeout=4.0, text=text)
+                bridge.log('[delivery] stage=receipt elapsed_ms=%d result=%s' %
+                           ((time.monotonic() - started) * 1000, proof['status']))
                 if proof['status'] == 'confirmed':
                     return True
             return outcome

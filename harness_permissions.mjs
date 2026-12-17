@@ -75,7 +75,14 @@ export function apply(ctx, config) {
   if (scope !== 'owner') {
     // Guards run independently of the approval waterfall and cannot grant
     // access. A Harness lacking this API must fail initialization.
-    ctx.tools.guard(exec => scope === 'attachments' && ATTACHMENT_TOOLS.has(exec.name)
+    const scopes = {
+      attachments: ATTACHMENT_TOOLS,
+      library: new Set(['mcp__webrige_wechat__library_search', 'mcp__webrige_wechat__library_send']),
+      research: new Set(['web_search']),
+    }
+    const enabled = scope.split('+')
+    const valid = enabled.every(key => Object.hasOwn(scopes, key))
+    ctx.tools.guard(exec => valid && enabled.some(key => scopes[key].has(exec.name))
       ? undefined : '当前微信会话未开放这项工具。')
     process.stderr.write('WEBRIGE_PERMISSIONS_READY\n')
     return
@@ -95,7 +102,8 @@ export function apply(ctx, config) {
   }
   ctx.on('tools/pre-execute', (exec, next) => {
     if (exec.name === 'exit_steam') return ask()
-    if (exec.name === 'document' || exec.name === 'mcp__webrige_wechat__document') return next()
+    if (['document', 'mcp__webrige_wechat__document', 'mcp__webrige_wechat__library_search',
+         'mcp__webrige_wechat__library_send'].includes(exec.name)) return next()
     if (['send_file', 'pat', 'mcp__webrige_wechat__send_file', 'mcp__webrige_wechat__pat'].includes(exec.name)) return next()
     if (trusted) return next()
     if (exec.name === 'read' || exec.name === 'read_image') {

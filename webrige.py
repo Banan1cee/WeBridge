@@ -122,6 +122,8 @@ class BridgeSupervisor:
         self.current = None
         self.lock = threading.Lock()
         self.last_auto_restart = float('-inf')
+        self.restart_timer = None
+        self.crashes = []
         self.output_log = root / 'transport' / 'data' / 'bridge.log'
         configure_bridge_log(log_file=str(self.output_log))
 
@@ -180,9 +182,33 @@ class BridgeSupervisor:
                         self.service.emit('log', stage='transport', message='微信桥接请求恢复，正在重新连接所选账号。')
                         self._launch()
                         return
+                    self.crashes = [stamp for stamp in self.crashes if now - stamp < 300]
+                    if (exit_code not in (0, 7) and account and len(self.crashes) < 3
+                            and account_directory(settings_at(self.service.settings_path)) == account):
+                        delay = (3, 10, 30)[len(self.crashes)]
+                        self.crashes.append(now)
+                        self.status('starting', f'桥接异常退出（{exit_code}），{delay} 秒后重新连接。')
+                        def recover():
+                            with self.lock:
+                                if self.restart_timer is not timer:
+                                    return
+                                self.restart_timer = None
+                                if self.service.stop.is_set() or self.current:
+                                    return
+                                if account_directory(settings_at(self.service.settings_path)) == account:
+                                    self._launch()
+                                else:
+                                    self.status('stopped', '登录账号已更改，请重新启动桥接。')
+                        timer = self.restart_timer = threading.Timer(delay, recover)
+                        timer.daemon = True
+                        timer.start()
+                        return
                     self.status('stopped', '微信桥接已退出，请检查微信登录状态及诊断。')
 
     def _stop(self):
+        if self.restart_timer:
+            self.restart_timer.cancel()
+            self.restart_timer = None
         self.service.bind_bridge()
         if self.current:
             child, stop_file = self.current
@@ -203,6 +229,10 @@ class BridgeSupervisor:
             if kind in ('detach', 'restart_bridge'):
                 self._stop()
             if kind in ('attach', 'restart_bridge') and not self.service.stop.is_set():
+                if self.restart_timer:
+                    self.restart_timer.cancel()
+                    self.restart_timer = None
+                self.crashes.clear()
                 self._launch()
 
 
@@ -270,8 +300,15 @@ def main():
         try:
             current = settings_at(settings_path)
             if kind == 'uia_check':
-                result = run_uia(service.bridge_health, account_directory(current))
-                emit('uia_check', **result)
+                checked = service.bridge_health
+                selected = account_directory(current)
+                result = run_uia(checked, selected)
+                if checked is not service.bridge_health or selected != account_directory(settings_at(settings_path)):
+                    emit('diagnostics_feedback', message='微信窗口状态已变化，请重新检查。')
+                    return
+                if checked.get('windowVerified') and checked.get('accountDir') == selected:
+                    checked['uiaReady'] = result.get('ok') is True
+                emit('uia_check', accountDir=selected, **result)
                 return
             if kind == 'diagnostic_logs':
                 emit('diagnostic_logs', items=log_entries(root))

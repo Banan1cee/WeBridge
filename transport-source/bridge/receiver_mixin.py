@@ -111,7 +111,7 @@ def _nested_quote_text(quoted):
     return quoted
 
 
-def parse_quote_content(content):
+def parse_quote_content(content, *, include_file=False):
     """拆出被引用者、原文、新回复和被引用图片的服务器 ID。
 
     微信的引用回复是 appmsg（57<<32|49，类型名落到「文件/链接/卡片」），正文
@@ -147,19 +147,18 @@ def parse_quote_content(content):
     if quote_type is not None and quote_type.strip() != '57':
         return None
     quoted_by = quoted = ''
-    block = re.search(r'<refermsg>.*?</refermsg>', content, re.S)
-    if block:
-        body = block.group(0)
-        name = re.search(r'<displayname>(.*?)</displayname>', body, re.S)
-        said = re.search(r'<content>(.*?)</content>', body, re.S)
-        quoted_by = html.unescape(name.group(1)).strip() if name else ''
-        quoted = html.unescape(said.group(1)).strip() if said else ''
+    quoted_by = references[0].findtext('displayname', '').strip()
+    quoted = references[0].findtext('content', '').strip()
     quoted = _nested_quote_text(quoted)
     tail = html.unescape(content.rsplit('</msg>', 1)[-1]).strip() if '</msg>' in content else ''
-    title = re.search(r'<title>(.*?)</title>', content, re.S)
-    reply = tail or (html.unescape(title.group(1)).strip() if title else '')
+    reply = tail or envelope.findtext('title', '').strip()
     reference = references[0]
     image_id = reference.findtext('svrid', '').strip() if reference.findtext('type', '').strip() == '3' else None
+    if include_file:
+        from live_listener import file_card
+        file_id = (reference.findtext('svrid', '').strip()
+                   if reference.findtext('type', '').strip() == '49' and file_card(quoted) else None)
+        return quoted_by, quoted, reply, image_id, file_id
     return quoted_by, quoted, reply, image_id
 
 

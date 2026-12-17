@@ -239,46 +239,52 @@ class SenderMixin:
         aliases = self.aliases_for(username, name) if username else [name]
         failure = 'foreground_chat_unavailable'
         try:
+            # Keep the UIA driver on the delivery thread and refresh the root
+            # and editor on every attempt. Never reuse an old conversation.
+            import threading
+            binding = (threading.get_ident(), hwnd, self.ACCOUNT.get('pid'))
+            cached = getattr(self, '_foreground_driver', None)
+            if not isinstance(cached, tuple) or cached[0] != binding:
+                client = _AutomationClient.instance().IUIAutomation
+                condition = client.CreatePropertyCondition(auto.PropertyId.AutomationIdProperty, CHAT_INPUT_AID)
+                driver = WeChatUIA(hwnd=hwnd)
+                def no_context_menu():
+                    raise RuntimeError('context menu disabled for ordinary text')
+                driver._right_click = no_context_menu
+                self._foreground_driver = (binding, driver, condition)
+            else:
+                _, driver, condition = cached
             root = auto.ControlFromHandle(hwnd)
-            client = _AutomationClient.instance().IUIAutomation
-            condition = client.CreatePropertyCondition(auto.PropertyId.AutomationIdProperty, CHAT_INPUT_AID)
+            driver._win = root
             def composer(win=None):
                 element = (win or root).Element.FindFirst(4, condition)
                 editor = auto.Control.CreateControlFromElement(element) if element else None
                 return editor if editor is not None and editor.ControlType == auto.ControlType.EditControl else None
 
+            driver._chat_input = composer
             editor_ready = composer() is not None
             can_open = editor_ready
             if not editor_ready and getattr(G, 'WEBRIGE_NATIVE_UIA', False) is True and G.uia_boot is not None:
                 state = G.uia_boot.tree_state(hwnd, timeout=0.6, account_window=True)
                 if state == 'shell':
                     failure = 'uia_tree_not_ready'
-                if state == 'shell' and operation.reserve('uia_window_restore'):
-                    if (self.restore_native_uia_window()
-                            and self.force_send_foreground(lambda: True, require_foreground=True)
-                            and hwnd == self.ACCOUNT.get('hwnd')
-                            and bind_runtime_identity(operation, self, username)):
-                        root = auto.ControlFromHandle(hwnd)
-                        state = G.uia_boot.tree_state(hwnd, timeout=1.0, account_window=True)
-                        editor_ready = composer() is not None
-                        G.log('[delivery] stage=uia_window_restore result=%s' %
-                              ('ready' if editor_ready or state == 'ok' else 'not_ready'))
-                    else:
-                        state = 'unreachable'
+                    # A restored window can materialize while we inspect it.
+                    # Never toggle the tray icon to rebuild the tree.
+                    editor_ready = composer() is not None
                 can_open = editor_ready or state == 'ok'
                 if can_open:
                     failure = 'foreground_chat_unavailable'
 
             if can_open and operation.can_continue():
-                driver = WeChatUIA(hwnd=hwnd)
-                driver._win = root
-                driver._chat_input = composer
                 if ((editor_ready and driver.current_chat() in aliases) or driver.open_chat(aliases)) and composer() is not None:
                     self._require_chat_identity(driver, name, aliases, '前台 UIA')
-                    return self.send_verified_uia_text(driver, text, name, username, aliases, operation)
+                    handled = self.send_verified_uia_text(driver, text, name, username, aliases, operation)
+                    G.log('UIA 发送阶段=%s 原因=%s' % (operation.result.status, operation.result.reason))
+                    return handled
         except (G.ChatIdentityError, G.DraftDirtyError):
             raise
         except Exception as exc:
+            self._foreground_driver = None
             G.log('前台输入框查询中断：', type(exc).__name__)
         if operation.effect_started:
             return operation.result.handled
@@ -759,18 +765,22 @@ class SenderMixin:
         # 排队、模型生成或语音合成期间都可能改名单，发送前向内核核对当前规则。
         base = self.bot_url.rsplit('/webhook', 1)[0]
         headers = {'x-whale-bridge': '1', 'x-bot-token': self.token}
-        try:
-            response = G.LOCAL_HTTP.post(base + '/api/wechat/send-permission', headers=headers,
-                                         json={'chatId': chat_username, 'name': chat_display_name}, timeout=3)
-            policy = response.json() if response.status_code == 200 else None
+        for attempt in range(2):
+            try:
+                response = G.LOCAL_HTTP.post(base + '/api/wechat/send-permission', headers=headers,
+                                             json={'chatId': chat_username, 'name': chat_display_name}, timeout=3)
+                policy = response.json() if response.status_code == 200 else None
+            except (OSError, ValueError):
+                if not attempt:
+                    G.time.sleep(.2)
+                continue
             if isinstance(policy, dict) and policy.get('ok') is True:
                 if policy.get('allowed') is True:
                     return True
                 reason = {'not_whitelisted': '不在白名单内', 'unresolved_chat': '无法确认会话 ID'}.get(policy.get('reason'), '已静音')
                 G.log_throttled('send-policy-' + reason, '发言范围：' + reason + '，跳过发送', ttl=60)
                 return False
-        except Exception:
-            pass
+            break
         G.log_throttled('send-policy-unavailable', '发言范围：内核未确认允许发送，已暂停', ttl=60)
         return False
 

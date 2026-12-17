@@ -423,7 +423,9 @@ class Harness:
         mode = 'read-only' if settings.get('permission') == 'read-only' else 'workspace-write'
         scope = settings.get('capability', 'owner')
         binding_text = getattr(system, 'binding_text', system)
-        stamp = hashlib.sha256(json.dumps([executable, workspace, binding_text, settings.get('persona'), self.provider, model, mode, scope],
+        tools_stamp = [hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
+                       for name in ('wechat_tools.py', 'harness_permissions.mjs')]
+        stamp = hashlib.sha256(json.dumps([executable, workspace, binding_text, settings.get('persona'), self.provider, model, mode, scope, tools_stamp],
                                          ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()
         signature = (stamp, system)
         if self.client and self.signature == signature and self.client.child.poll() is None:

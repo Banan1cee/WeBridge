@@ -855,9 +855,12 @@ class WindowsApp:
             verify_destination()
             self.paste(editor, [item['path'] for item in attachments], files=True)
             editor, container = self.composer(self.document())
-            for _ in range(12):
+            # Larger PDFs may take several seconds to appear in the composer.
+            deadline = time.monotonic() + 12
+            while time.monotonic() < deadline:
                 if not active():
                     raise TurnInterrupted()
+                verify_destination()
                 editor, container = self.composer(self.document())
                 labels = {item.Name for item in self.controls(container, depth=15)}
                 if all(item['name'] in labels for item in attachments):

@@ -621,6 +621,7 @@ class WeChatDB:
         self.db_dir = db_dir or auto_detect_db_dir()
         if not self.db_dir:
             raise RuntimeError("未找到微信数据库目录，请通过 db_dir 参数手动指定")
+        self._explicit_account = bool(account)
         self.account = account or self._pick_account()
         self.account_dir = os.path.join(self.db_dir, self.account)
         self.workdir = workdir or os.path.join(
@@ -899,7 +900,7 @@ class WeChatDB:
 
         still = _still_now()
         # 账号自愈（第一步，便宜）：先试其它账号目录已有的缓存/主密钥派生
-        if still and self._try_other_accounts():
+        if still and not self._explicit_account and self._try_other_accounts():
             still = _still_now()
         if still:
             # 账号自愈（第二步，彻底）：一次内存扫描收集候选密钥材料，对**每个账号
@@ -909,7 +910,7 @@ class WeChatDB:
                 cands = self._all_key_candidates()
             except Exception:
                 cands = set()
-            if cands and self._select_account_by_keys(cands):
+            if cands and not self._explicit_account and self._select_account_by_keys(cands):
                 still = _still_now()
         if still:
             import sys as _sys
@@ -2310,6 +2311,7 @@ class WeChatDB:
         return {
             "local_id": r["local_id"],
             "type": mtype,
+            "local_type": r["local_type"],
             "sender_id": sender_id,
             "sender_username": sender_username,
             "create_time": r["create_time"],

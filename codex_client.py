@@ -12,7 +12,7 @@ import threading
 import time
 
 from acp_client import AcpError, SessionResumeError, TurnInterrupted
-from wechat_tools import ATTACHMENT_TOOLS, TOOLS, handle as wechat_tool
+from wechat_tools import scope_tools, TOOLS, handle as wechat_tool
 
 
 _package_executable = ''
@@ -321,7 +321,7 @@ class Codex:
             # individual turn. The desktop thread header reads its own config.
             params['config'] = {'model_reasoning_effort': effort}
         dynamic = [dict(tool, type='function') for tool in TOOLS
-                   if self.tools and (scope == 'owner' or scope == 'attachments' and tool['name'] in ATTACHMENT_TOOLS)]
+                   if self.tools and tool['name'] in scope_tools(scope)]
         profile = [self.key, dict(params, developerInstructions=getattr(system, 'binding_text', system)), effort, dynamic]
         if scope != 'owner':
             profile.extend(['persistent', scope])

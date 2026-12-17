@@ -2,6 +2,7 @@
 import ctypes
 import re
 import time
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -74,7 +75,39 @@ def short_sidebar_hits(sidebar, rows, name, dpi):
     return hits
 
 
-def send_visual(runtime, text, name, username, operation):
+def send_visual_file(runtime, name, username, path, root, validate, gate, desktop):
+    """Use the same pinned foreground composer as text. Never retry a paste."""
+    from send_attempt import SendOperation
+    from sticker_transport import _file_marker, confirm_delivery, db_identity, result, watermark
+    operation = SendOperation()
+    db = runtime.db
+    identity = db_identity(db)
+    approved, original = validate(path, root)
+    marker = _file_marker(approved)
+    if not marker or not operation.reserve('visual_file'):
+        return result('failed', 'file verification failed')
+
+    def allowed():
+        return gate() and runtime.db is db and db_identity(db) == identity
+
+    def unchanged():
+        return validate(approved, root)[1] == original and desktop.clipboard_matches(approved)
+
+    baseline = watermark(db, username)
+    try:
+        send_visual(runtime, '', name, username, operation, file_path=approved,
+                    file_gate=allowed, file_check=unchanged)
+    except Exception as exc:
+        log('[delivery] stage=visual_file error=' + type(exc).__name__)
+    if not operation.effect_started:
+        return result('failed', 'file composer unavailable')
+    if operation.result.status != 'submitted':
+        log('[delivery] stage=file_paste state=uncertain reason=' + operation.result.reason)
+        return result('unconfirmed', 'file paste not verified; check draft', draft_may_remain=True)
+    return confirm_delivery(db, username, baseline, identity, allowed, timeout=20, marker=marker, strict=True)
+
+
+def send_visual(runtime, text, name, username, operation, *, file_path=None, file_gate=None, file_check=None):
     hwnd = runtime.ACCOUNT['hwnd']
     pid = runtime.ACCOUNT['pid']
     # OCR can confuse Latin I/l and the digit 1. Reject colliding contacts even
@@ -91,13 +124,15 @@ def send_visual(runtime, text, name, username, operation):
         return False
 
     def foreground():
-        return (not operation.expired() and runtime.ACCOUNT['hwnd'] == hwnd
+        return (not operation.expired() and runtime.ACCOUNT['hwnd'] == hwnd and runtime.ACCOUNT['pid'] == pid
                 and win32gui.GetForegroundWindow() == hwnd)
 
     def active():
         return (foreground()
                 and runtime.account_send_allowed('微信画面复核')
-                and runtime.send_policy_allows(username, name) and runtime.sticker_quarantine_allows(username, name))
+                and runtime.send_policy_allows(username, name)
+                and (file_gate() if file_path is not None else runtime.sticker_quarantine_allows(username, name))
+                and foreground())
 
     def capture():
         if not foreground():
@@ -218,7 +253,7 @@ def send_visual(runtime, text, name, username, operation):
             return False
         # Focus dismisses the dim hint shown in an empty private-chat editor.
         # A click keeps any real draft intact.
-        auto.Click(*point, waitTime=.15)
+        auto.Click(*point, waitTime=.05)
         focused = capture()
         if (not titled(focused) or focused[1:] != frame[1:] or not active()):
             return False
@@ -237,7 +272,8 @@ def send_visual(runtime, text, name, username, operation):
         if hint and np.count_nonzero(contrast > 65) > round(4*dpi)*round(24*dpi):
             log('微信画面输入框存在内容，本次未粘贴')
             return False
-        with reply_clipboard(text, copied_by=pid) as current:
+        options = {'file_path': file_path} if file_path is not None else {}
+        with reply_clipboard(text, copied_by=pid, **options) as current:
             if hint:
                 # Dim placeholder text remains visible even with focus, but
                 # WeChat cannot select or copy it. Preserve real draft text.
@@ -252,19 +288,67 @@ def send_visual(runtime, text, name, username, operation):
                 auto.SendKeys('{Ctrl}{End}', waitTime=.04)
                 if not current() or not titled(capture()):
                     return False
+            if file_path is not None:
+                def file_card(frame):
+                    if not titled(frame) or frame[1:] != focused[1:]:
+                        return None
+                    return frame[0].crop((x+int(10*dpi), y+int(5*dpi), x+w-int(10*dpi), y+h-int(35*dpi)))
+
+                def card_matches(card):
+                    # WeChat can render a document tile without exporting
+                    # CF_HDROP on copy. Accept only the complete filename.
+                    expected = ''.join(Path(file_path).name.split())
+                    for scale in (1, 2):
+                        region = card if scale == 1 else card.resize((card.width*scale, card.height*scale))
+                        labels = [t for t, *_ in MomentsOCR.recognize(region)]
+                        if (labels.count(expected) == 1 and len(labels) == 2 and
+                                any(re.fullmatch(r'\d+(?:[.,]\d+)?[KMG]?B', t, re.I) for t in labels)):
+                            return True
+                    return False
+
+                def paste_file():
+                    auto.SendKeys('{Ctrl}v', waitTime=.22)
+                    card = file_card(capture())
+                    if not current() or not active() or card is None:
+                        log('[delivery] stage=file_paste reason=target_changed')
+                        return False
+                    visual = card_matches(card)
+                    if not visual:
+                        if not active() or not current() or not titled(capture()):
+                            return False
+                        auto.SendKeys('{Ctrl}a', waitTime=.04)
+                        if not foreground():
+                            return False
+                        auto.SendKeys('{Ctrl}c', waitTime=.15)
+                        if not current(verify_copy=True):
+                            log('[delivery] stage=file_paste reason=file_copy_mismatch')
+                            return False
+                    if not file_check() or not active():
+                        return False
+                    final = file_card(capture())
+                    if (final is None or (visual and final.tobytes() != card.tobytes())
+                            or not current() or not foreground()):
+                        log('[delivery] stage=file_paste reason=guard_changed')
+                        return False
+                    auto.SendKeys('{Enter}', waitTime=.05)
+                    return True
+
+                return (file_check() and active() and titled(capture()) and current() and foreground()
+                        and operation.opaque('wechat_visual_file', paste_file))
+
             def paste():
-                auto.SendKeys('{Ctrl}v', waitTime=.16)
+                auto.SendKeys('{Ctrl}v', waitTime=.08)
                 if not current() or not titled(capture()) or not active():
                     log('微信画面粘贴后，窗口、剪贴板或操作时限已变化')
                     return False
-                auto.SendKeys('{Ctrl}a', waitTime=.06)
+                auto.SendKeys('{Ctrl}a', waitTime=.03)
                 if not foreground():
                     return False
-                auto.SendKeys('{Ctrl}c', waitTime=.12)
+                auto.SendKeys('{Ctrl}c', waitTime=.08)
                 if not current(verify_copy=True):
                     log('微信画面无法从微信剪贴板核对完整正文')
                     return False
-                if not titled(capture()) or not active():
+                if not active() or not titled(capture()) or not current() or not foreground():
                     log('微信画面正文匹配，但提交前窗口或操作时限已变化')
                     return False
                 auto.SendKeys('{Enter}', waitTime=.05)
@@ -275,7 +359,9 @@ def send_visual(runtime, text, name, username, operation):
     set_dpi.restype = ctypes.c_void_p
     previous = set_dpi(ctypes.c_void_p(-4))
     try:
-        return runtime.force_send_foreground(prepare, require_foreground=True)
+        # The text sender has already activated the verified WeChat window.
+        # Abort on a focus change instead of pulling it forward mid-reply.
+        return foreground() and prepare()
     finally:
         if previous:
             set_dpi(ctypes.c_void_p(previous))

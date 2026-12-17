@@ -13,6 +13,8 @@ def definition(name, description, field, detail):
 
 
 TOOLS = [
+    definition('library_search', '在当前聊天获准访问的资料库内搜索普通文档或图片。', 'keyword', '文件名关键词'),
+    definition('library_send', '按明确的发送请求，将本轮搜索命中的资料发回当前聊天。', 'path', '本轮搜索结果中的相对路径'),
     {'name': 'pat', 'description': '按当前私聊联系人明确提出的请求，在当前微信私聊拍对方一下。',
      'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False}},
     {'name': 'computer_info', 'description': '读取 Webrige 所在这台 Windows 电脑的实际 CPU 型号。只在用户询问 CPU 或处理器型号时调用。',
@@ -20,30 +22,46 @@ TOOLS = [
     definition('ocr', '用本机 Windows OCR 识别本轮微信图片上的文字。', 'path', '本轮微信图片附件的路径'),
     definition('send_file', '在用户明确要求时向当前微信会话发回成果或本轮收到的原附件。', 'path', '本轮输出文件或原附件的路径'),
     definition('publish_moment', '按已绑定本人账号的明确指令发表一条微信朋友圈文字。', 'text', '8 至 120 个字的朋友圈正文'),
-    {'name': 'document', 'description': '读取当前任务的微信 PDF/PPTX 附件，或在任务输出目录另存修改副本。',
+    {'name': 'document', 'description': '读取本轮 DOCX、PDF 或 PPTX，扫描 PDF 自动用本机 OCR。可另存修改副本，DOCX 润色用 replace_text 一次提交多处 edits。用户要求回传时再用 send_file 发送返回路径。',
      'inputSchema': {'type': 'object', 'properties': {
          'path': {'type': 'string', 'description': '当前微信附件的文件路径'},
          'operation': {'type': 'string', 'enum': ['read', 'replace_text', 'keep_pages', 'fill_fields']},
-         'pages': {'type': 'array', 'items': {'type': 'integer'}, 'description': '从 1 开始的页码'},
-         'find': {'type': 'string', 'description': '需要替换的原文字，适用于 PPTX'},
-         'replace': {'type': 'string', 'description': '替换值，适用于 PPTX'},
+         'pages': {'type': 'array', 'items': {'type': 'integer'}, 'description': '从 1 开始的页码，扫描页每次最多 5 页。DOCX 按每 4000 字一段，每次最多 2 段。'},
+         'find': {'type': 'string', 'description': 'DOCX 或 PPTX 段内唯一原文'},
+         'replace': {'type': 'string', 'description': '替换值，可为空字符串'},
+         'edits': {'type': 'array', 'description': 'DOCX 批量修改，按顺序替换段内唯一原文，最多 24 处。',
+                   'items': {'type': 'object', 'properties': {'find': {'type': 'string'}, 'replace': {'type': 'string'}},
+                             'required': ['find', 'replace'], 'additionalProperties': False}},
          'fields': {'type': 'object', 'additionalProperties': {'type': 'string'}, 'description': 'PDF 表单的字段名和值'},
      }, 'required': ['path', 'operation'], 'additionalProperties': False}},
 ]
 ATTACHMENT_TOOLS = frozenset({'ocr', 'document', 'send_file'})
+LIBRARY_TOOLS = frozenset({'library_search', 'library_send'})
+
+
+def features(scope):
+    parts = set(scope.split('+')) if isinstance(scope, str) else set()
+    return parts if parts <= {'attachments', 'library', 'research'} else set()
+
+
+def scope_tools(scope):
+    if scope == 'owner':
+        return {item['name'] for item in TOOLS}
+    enabled = features(scope)
+    return ((ATTACHMENT_TOOLS if 'attachments' in enabled else frozenset()) |
+            (LIBRARY_TOOLS if 'library' in enabled else frozenset()))
 
 
 def handle(method, params, environment=None):
     if method == 'initialize':
-        return {'protocolVersion': '2024-11-05', 'serverInfo': {'name': 'webrige-wechat', 'version': '0.5.6'},
+        return {'protocolVersion': '2024-11-05', 'serverInfo': {'name': 'webrige-wechat', 'version': '1.1.4'},
                 'capabilities': {'tools': {}}}
     if method == 'ping':
         return {}
     if method == 'tools/list':
         environment = os.environ if environment is None else environment
-        return {'tools': [tool for tool in TOOLS
-                          if environment.get('WEBRIGE_TOOL_SCOPE', 'owner') == 'owner'
-                          or tool['name'] in ATTACHMENT_TOOLS]}
+        allowed = scope_tools(environment.get('WEBRIGE_TOOL_SCOPE', 'owner'))
+        return {'tools': [tool for tool in TOOLS if tool['name'] in allowed]}
     if method != 'tools/call':
         raise KeyError(method)
     environment = os.environ if environment is None else environment

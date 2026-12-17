@@ -7,3 +7,11 @@ __pycache__/
 *.pyc
 *.tmp
 *.log
+wechatauto_db/
+wechatauto_keys/
+wechatauto_logs/
+keys.json
+*.db
+*.db-*
+*.sqlite3
+*.sqlite3-*

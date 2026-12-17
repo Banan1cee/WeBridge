@@ -7,6 +7,7 @@ from pathlib import Path
 import secrets
 import shutil
 import stat
+import re
 
 MAX_BYTES = 64 * 1024 * 1024
 IMAGE_MIME = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
@@ -79,3 +80,82 @@ def safe_name(path, name):
             or any(char in clean for char in '/\\:*?"<>|') or any(ord(char) < 32 for char in clean)):
         return Path(path).name
     return clean if Path(clean).suffix.lower() == Path(path).suffix.lower() else Path(path).name
+
+
+SHARED_TYPES = {'.txt', '.md', '.csv', '.pdf', '.docx', '.xlsx', '.pptx', *IMAGE_MIME}
+
+
+def authorized_folder(value):
+    root = Path(value or '')
+    if (not root.is_absolute() or not root.name or str(root).startswith(('\\\\', '//'))
+            or '..' in root.parts or not root.is_dir()):
+        raise ValueError('请为当前会话选择本地专用子目录。')
+    for folder in (root, *root.parents):
+        if folder.is_symlink() or getattr(folder.lstat(), 'st_file_attributes', 0) & 0x400:
+            raise ValueError('目录不能包含链接。')
+    return root
+
+
+def library_entry(root, relative):
+    parts = relative.replace('\\', '/').split('/')
+    if any(not p or p.startswith('.') or p.endswith(('.', ' ')) or ':' in p or '\0' in p
+           or re.search(r'credential|secret|token|password|私钥|密码', p, re.I) for p in parts):
+        raise ValueError('只接受资料库内的相对文件名。')
+    candidate = root.joinpath(*parts)
+    if candidate.suffix.lower() not in SHARED_TYPES:
+        raise ValueError('文件类型不支持。')
+    path, info = bounded_file(candidate, root)
+    if info.st_nlink != 1:
+        raise ValueError('不支持硬链接。')
+    return path
+
+
+def library_matches(root, keyword):
+    hits = []
+    count = 0
+    for directory, folders, files in os.walk(root, followlinks=False):
+        base = Path(directory)
+        folders[:] = [name for name in folders if not name.startswith('.') and
+                      not (base / name).is_symlink() and not getattr((base / name).lstat(), 'st_file_attributes', 0) & 0x400]
+        for filename in files:
+            count += 1
+            if len(hits) >= 60 or count > 20000:
+                return hits
+            if keyword.casefold() not in filename.casefold():
+                continue
+            relative = (base / filename).relative_to(root).as_posix()
+            try:
+                library_entry(root, relative)
+            except (OSError, ValueError):
+                continue
+            hits.append(relative)
+    return hits
+
+
+def archive_attachment(item, cache, rule, account, chat):
+    """Only local rules. File contents are never submitted for classification."""
+    root = authorized_folder(rule.get('archiveFolder'))
+    path, identity = fingerprint(item['path'], cache)
+    source = Path(path)
+    name = safe_name(source, item['name'])
+    if source.suffix.lower() not in SHARED_TYPES or name.startswith('.'):
+        raise ValueError('仅可归档普通文档与图片。')
+    group = hashlib.sha256((account + '\0' + chat).encode()).hexdigest()[:16]
+    directory = make_directory(root / ('群-' + group))
+    digest = identity[-1]
+    for match in directory.glob('*/' + digest + '/*'):
+        if fingerprint(match, directory)[1][-1] == digest:
+            return 'duplicate'
+    category = '其他'
+    for line in (rule.get('archiveRules') or '').splitlines()[:40]:
+        label, _, pattern = line.partition('=')
+        if (re.fullmatch(r'[\w -]{1,32}', label) and label == label.strip()
+                and not Path(label).is_reserved()
+                and any(key.strip() and key.strip().casefold() in name.casefold() for key in pattern.split(','))):
+            category = label
+            break
+    target = make_directory(directory / category / digest)
+    if (target / name).exists():
+        raise ValueError('归档目标已存在且校验不一致。')
+    copy_attachment(source, cache, target, name)
+    return 'archived'

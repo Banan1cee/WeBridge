@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / 'vendor'))
 from acp_client import TurnInterrupted, desktop_launcher, find_harness, workspaces
 from conversation import ConversationService, Store, TurnControl, PREVIEW
 from webrige import config_for_bridge, start_http
@@ -314,7 +315,7 @@ class WeChatSendVerification(unittest.TestCase):
             self.assertEqual([call.kwargs['since_seq'] for call in db.get_new_messages.call_args_list], [9000, 9001])
             dispatch.assert_called_once_with(chat, [message])
 
-    def test_foreground_reply_recovers_a_cold_window_before_input(self):
+    def test_foreground_reply_rechecks_a_cold_window_without_toggling_tray(self):
         from importlib import import_module
         from unittest.mock import Mock
         import uiautomation as auto
@@ -329,25 +330,42 @@ class WeChatSendVerification(unittest.TestCase):
         runtime.restore_native_uia_window.return_value = True
         runtime.force_send_foreground.return_value = True
         operation = Mock(effect_started=False)
-        shell, restored = Mock(), Mock()
-        shell.Element.FindFirst.return_value = None
-        restored.Element.FindFirst.side_effect = [None, object()]
+        shell = Mock()
+        shell.Element.FindFirst.side_effect = [None, object(), object()]
         editor = Mock(ControlType=auto.ControlType.EditControl)
         with patch.object(sys, 'path', [bridge, *sys.path]), patch.dict(sys.modules, {'engine': engine}):
             sender = import_module('sender_mixin')
             with (patch.object(sender, 'G', engine),
                   patch('send_attempt.bind_runtime_identity', return_value=True),
-                  patch.object(auto, 'ControlFromHandle', side_effect=[shell, restored]),
+                  patch.object(auto, 'ControlFromHandle', return_value=shell),
                   patch.object(_AutomationClient, 'instance'),
                   patch.object(auto.Control, 'CreateControlFromElement', return_value=editor),
                   patch.object(uia_driver, 'WeChatUIA') as driver):
                 driver.return_value.open_chat.return_value = True
                 sender.SenderMixin.foreground_reply(runtime, '正文', '实验', 'group@chatroom', operation)
-        runtime.restore_native_uia_window.assert_called_once_with()
+        runtime.restore_native_uia_window.assert_not_called()
+        runtime.force_send_foreground.assert_not_called()
+        with self.assertRaisesRegex(RuntimeError, 'context menu disabled'):
+            driver.return_value._right_click()
         driver.return_value.open_chat.assert_called_once_with(['实验'])
         runtime._require_chat_identity.assert_called_once()
         runtime.send_verified_uia_text.assert_called_once()
         runtime.try_visual_reply.assert_not_called()
+
+    def test_verified_uia_accepts_narrow_editor_but_not_generic_search_or_shell(self):
+        from types import SimpleNamespace
+        from importlib import import_module
+        bridge = str(ROOT / 'transport-source/bridge')
+        with patch.object(sys, 'path', [bridge, *sys.path]), patch.dict(sys.modules):
+            boot = import_module('uia_boot')
+            def check(aid, kind='EditControl'):
+                return boot.chat_control(SimpleNamespace(ClassName='Qt', AutomationId=aid, ControlTypeName=kind))
+            self.assertTrue(check('MainView.chat_input_field'))
+            self.assertTrue(check('MainView.session_list', 'ListControl'))
+            self.assertFalse(check('chat_input_field', 'TextControl'))
+            self.assertFalse(check('search_box'))
+            self.assertFalse(check('another_chat_input_field'))
+            self.assertFalse(check(''))
 
     def test_native_heartbeat_checks_controls_on_the_verified_window(self):
         from importlib import import_module
@@ -412,6 +430,10 @@ class WeChatSendVerification(unittest.TestCase):
                 operation.effect_started = True
                 send(runtime, '正文', '实验', 'group@chatroom', operation)
                 runtime.try_visual_reply.assert_called_once()
+                driver.assert_called_once_with(hwnd=42)
+                runtime.ACCOUNT['hwnd'] = 43
+                send(runtime, '正文', '实验', 'group@chatroom', operation)
+                driver.assert_called_with(hwnd=43)
 
     def test_visual_group_title_accepts_ocr_spacing_in_member_count(self):
         from importlib import import_module
@@ -459,6 +481,92 @@ class WeChatSendVerification(unittest.TestCase):
             with patch.object(visual, 'log'):
                 self.assertFalse(visual.send_visual(runtime, 'reply', 'Banan1ce', 'owner', Mock()))
             runtime.force_send_foreground.assert_not_called()
+
+    def test_packaged_text_fallback_never_right_clicks_or_submits_unverified_input(self):
+        stage = Path(os.environ.get('WEBRIGE_TEST_STAGE', ROOT / 'stage'))
+        if not (stage / 'bridge/visual_reply.py').exists():
+            self.skipTest('Requires packaged bridge')
+        code = r"""
+import sys
+from unittest.mock import Mock, patch
+from contextlib import nullcontext
+from PIL import Image
+sys.path.insert(0, 'bridge')
+import visual_reply as v
+from send_attempt import SendOperation
+for scenario in ['normal','switch','draft','focus','mismatch']:
+ runtime=Mock(ACCOUNT={'hwnd':100,'pid':101})
+ runtime.db.nickname_map.return_value={'u':'Test'}
+ win=Mock();win.GetForegroundWindow.return_value=100;win.ClientToScreen.return_value=(0,0)
+ win.GetClientRect.return_value=(0,0,800,600);win.GetAncestor.return_value=100
+ auto=Mock();api=Mock();api.SetThreadDpiAwarenessContext.return_value=0;api.GetDpiForWindow.return_value=96
+ image=Image.new('RGB',(800,600),'white')
+ if scenario=='draft': image.paste('black',(300,455,355,495))
+ def send(key,**kwargs):
+  if key=='{Ctrl}v' and scenario=='switch': runtime.ACCOUNT['pid']=222
+  if key=='{Ctrl}c' and scenario=='focus': win.GetForegroundWindow.return_value=303
+ auto.SendKeys.side_effect=send
+ current=lambda verify_copy=False:not (verify_copy and scenario=='mismatch')
+ op=SendOperation();op.reserve('visual_reply')
+ with patch.object(v,'auto',auto),patch.object(v,'win32gui',win),patch.object(v.ctypes.windll,'user32',api),patch.object(v,'composer',return_value=(250,440,540,150)),patch.object(v.ImageGrab,'grab',return_value=image),patch.object(v.MomentsOCR,'recognize',return_value=[('Test',35,10,70,20)]),patch.object(v,'reply_clipboard',return_value=nullcontext(current)),patch.object(v,'log'):
+  v.send_visual(runtime,'test','Test','u',op)
+ keys=[c.args[0] for c in auto.SendKeys.call_args_list]
+ assert keys.count('{Enter}')==int(scenario=='normal') and not auto.RightClick.called
+ assert not runtime.force_send_foreground.called
+"""
+        subprocess.run([str(stage / 'python/python.exe'), '-B', '-c', code], cwd=stage, check=True, timeout=25)
+
+    def test_packaged_visual_file_requires_proof_and_receipt(self):
+        stage = Path(os.environ.get('WEBRIGE_TEST_STAGE', ROOT / 'stage'))
+        if not (stage / 'bridge/visual_reply.py').exists():
+            self.skipTest('Requires packaged bridge')
+        code = r"""
+import sys
+from unittest.mock import Mock, patch
+from contextlib import nullcontext
+from PIL import Image
+sys.path.insert(0,'bridge')
+import visual_reply as v, sticker_transport as transport
+for user in ['friend','team@chatroom']:
+ for scenario in ['ok','tile','draft','wrong','changed','focus','cancel','no_receipt']:
+  runtime=Mock(ACCOUNT={'hwnd':100,'pid':101})
+  runtime.db.nickname_map.return_value={user:'Test'}
+  runtime.db.get_messages.return_value=[]
+  runtime.db.account='a'
+  runtime.db.wxid='self'
+  runtime.db.get_new_messages.return_value=[dict(sort_seq=1,sender_username='self',type='文件',
+       content='<msg><title>报告.docx</title></msg>')]
+  win=Mock()
+  win.GetForegroundWindow.return_value=100
+  win.ClientToScreen.return_value=(0,0)
+  win.GetClientRect.return_value=(0,0,800,600)
+  win.GetAncestor.return_value=100
+  api=Mock()
+  api.GetDpiForWindow.return_value=96
+  api.SetThreadDpiAwarenessContext.return_value=0
+  image=Image.new('RGB',(800,600),'white')
+  if scenario=='draft': image.paste('black',(300,455,355,495))
+  auto=Mock()
+  events=[]
+  def send(key,**kw):
+   events.append(key)
+   if key=='{Ctrl}v' and scenario=='focus':win.GetForegroundWindow.return_value=200
+   if key=='{Enter}' and scenario=='no_receipt':runtime.db.get_new_messages.side_effect=OSError()
+  auto.SendKeys.side_effect=send
+  def validate(path,root):
+   return path, (int(scenario=='changed' and '{Ctrl}v' in events),)
+  def gate():
+   return not (scenario=='cancel' and '{Ctrl}v' in events)
+  def labels(im,**kw):
+   return [('报告.docx',0,0,40,10),('10KB',0,12,40,10)] if scenario=='tile' and im.height>80 else [('Test',35,10,70,20)]
+  current=lambda verify_copy=False:not (verify_copy and scenario in ['wrong','tile'])
+  with patch.object(v,'auto',auto),patch.object(v,'win32gui',win),patch.object(v.ctypes.windll,'user32',api),patch.object(v,'composer',return_value=(250,440,540,150)),patch.object(v.ImageGrab,'grab',return_value=image),patch.object(v.MomentsOCR,'recognize',side_effect=labels),patch.object(v,'reply_clipboard',return_value=nullcontext(current)),patch.object(v,'log'),patch.object(transport,'_file_marker',return_value={'name':'报告.docx'}):
+   result=v.send_visual_file(runtime,'Test',user,'报告.docx','root',validate,gate,Mock())
+  assert events.count('{Enter}')==int(scenario in ['ok','tile','no_receipt']), (scenario,events,result)
+  assert events.count('{Ctrl}v')==int(scenario!='draft') and not auto.RightClick.called
+  assert result['status']==('confirmed' if scenario in ['ok','tile'] else 'failed' if scenario=='draft' else 'unconfirmed'),(scenario,result)
+"""
+        subprocess.run([str(stage / 'python/python.exe'), '-B', '-c', code], cwd=stage, check=True, timeout=25)
 
     def test_reply_clipboard_uses_and_releases_a_private_owner_window(self):
         from importlib import import_module
@@ -1212,6 +1320,361 @@ class Verification(unittest.TestCase):
         self.until(lambda: len(self.harness.turns) == 2)
         self.assertEqual([item[0] for item in self.harness.turns], ['一\n二', '三'])
 
+    def test_space_after_mention_does_not_arm_followup(self):
+        group = 'group@chatroom'
+        self.incoming(chat_id=group, text='@山桃 真正的问题', at_me=True)
+        self.incoming(chat_id=group, text='路过', msg_id='ambient')
+        self.until(lambda: self.harness.turns)
+        self.assertEqual([item[0] for item in self.harness.turns], ['真正的问题'])
+
+    def test_multiword_nickname_and_fullwidth_mention(self):
+        from conversation import strip_address
+        for sep in (' ', '\u2005', '\u2006', '\u3000'):
+            self.assertEqual(strip_address('＠John Smith' + sep + 'hello world', ['John', 'John Smith']), 'hello world')
+        self.assertEqual(strip_address('@John Smith', ['John Smith']), '')
+
+    def test_backlog_survives_reopen_and_deduplicates(self):
+        path = self.directory / 'busy.sqlite3'
+        store = Store(path)
+        try:
+            for number in range(40):
+                self.assertTrue(store.add('account', 'group', str(number), 'member', 'hello'))
+        finally:
+            store.close()
+        store = Store(path)
+        try:
+            self.assertIsNone(store.add('account', 'group', '25', 'member', 'hello'))
+            self.assertEqual(len(store.history('account', 'group', 50)), 40)
+        finally:
+            store.close()
+
+    def test_private_document_starts_without_caption(self):
+        path = self.directory / 'transport' / 'data' / 'media-cache' / 'first.txt'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('hello', encoding='utf-8')
+        self.incoming(text='收到文件', attachment={'path': str(path)}, attachment_kind='file', attachment_only=True)
+        self.until(lambda: self.harness.attachments)
+        self.assertEqual(self.harness.attachments[0]['name'], 'first.txt')
+
+    def test_word_preview_and_scopes(self):
+        from wechat_tools import scope_tools, ATTACHMENT_TOOLS, LIBRARY_TOOLS
+        settings = json.loads(self.settings.read_text(encoding='utf-8'))
+        settings['routes'][0].update(capability='attachments+research+library', libraryFolder=str(self.directory))
+        self.settings.write_text(json.dumps(settings), encoding='utf-8')
+        row = dict(account=self.account, chat='private-1', details='{}')
+        self.assertEqual(self.service.capability(settings, row), 'attachments+library+research')
+        self.assertEqual(self.service.capability(dict(settings, engine='codex'), row), 'attachments+library')
+        self.assertEqual(self.service.capability(dict(settings, engine='doubao'), row), 'attachments')
+        self.assertEqual(scope_tools('attachments+library+research'), ATTACHMENT_TOOLS | LIBRARY_TOOLS)
+        self.assertFalse(scope_tools('owner+attachments'))
+        path = self.directory / 'transport/data/media-cache/table.docx'
+        path.parent.mkdir(parents=True)
+        with ZipFile(path, 'w') as archive:
+            archive.writestr('word/document.xml',
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                '<w:body><w:p><w:r><w:t>表格如下</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r>'
+                '<w:t>单元格内容</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>')
+        self.incoming(text='收到文件', attachment={'path': str(path)}, attachment_kind='file', attachment_only=True)
+        self.incoming(text='帮我总结', msg_id='caption')
+        self.until(lambda: self.harness.turns)
+        text, _, _, context = self.harness.turns[0]
+        self.assertIn('帮我总结', text)
+        self.assertIn('单元格内容', context)
+        self.assertIn('表格如下', context)
+        self.assertIn('web_search', context)
+
+    def test_group_word_edits_then_returns_copy_and_private_returns_original(self):
+        from zipfile import ZipFile
+        settings = json.loads(self.settings.read_text(encoding='utf-8'))
+        settings.update(engine='deepseek', workspace=str(self.directory), replyDelayMs=0)
+        settings['routes'][1]['capability'] = 'attachments+research'
+        self.settings.write_text(json.dumps(settings), encoding='utf-8')
+        path = self.directory / 'transport/data/media-cache/报告.docx'
+        path.parent.mkdir(parents=True)
+        with ZipFile(path, 'w') as archive:
+            archive.writestr('word/document.xml',
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                '<w:body><w:p><w:r><w:t>标题变</w:t></w:r><w:r><w:t>迁</w:t></w:r></w:p>'
+                '<w:p><w:r><w:t>旧结论</w:t></w:r></w:p></w:body></w:document>')
+            archive.writestr('word/media/image.png', b'fixture')
+        original = path.read_bytes()
+        def process(items):
+            target = items[0]['path']
+            if self.service.current_turn['chat'].endswith('@chatroom'):
+                result = self.service.tool_action({'name':'document','arguments':{
+                    'path':target,'operation':'replace_text','edits':[
+                        {'find':'变迁','replace':'比较'},{'find':'旧结论','replace':'新结论'}]}})
+                target = result['path']
+            return self.service.tool_action({'name':'send_file','arguments':{'path':target}})['message']
+        self.harness.action = process
+        for chat in ['group@chatroom', 'private-1']:
+            group = chat.endswith('@chatroom')
+            self.incoming(chat_id=chat, attachment={'path':str(path)}, attachment_kind='file', attachment_only=group,
+                          text='收到微信文件附件。' if group else '把这个文件再发给我')
+            if group:
+                self.incoming(chat_id=chat, at_me=True, msg_id='edit', text='把这个文件优化再发给我')
+            job = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+            self.assertEqual((job['wxid'],job['delivery']),(chat,'file'))
+            self.assertIn('send_file',self.harness.turns[-1][3])
+            if group:
+                with ZipFile(job['text']) as archive:
+                    self.assertEqual(archive.read('word/media/image.png'), b'fixture')
+                    xml = archive.read('word/document.xml').decode()
+                    self.assertIn('比较',xml)
+                    self.assertIn('新结论',xml)
+            else:
+                self.assertEqual(Path(job['text']).read_bytes(),original)
+            self.assertEqual(path.read_bytes(),original)
+            self.request('/api/reminders/ack', {'id':job['id'],'ok':True})
+            reply = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+            self.assertIn('微信已确认发出',reply['text'])
+            self.request('/api/reminders/ack', {'id':reply['id'],'ok':True})
+
+    def test_document_preview_selects_pages_and_word_sections(self):
+        from conversation import preview_arguments
+        self.assertEqual(preview_arguments('第21页', '.pdf')['pages'], [21])
+        self.assertEqual(preview_arguments('第 21 页到第 23 页', '.pdf')['pages'], [21, 22, 23])
+        self.assertEqual(preview_arguments('第 3-500 页', '.pptx')['pages'], [3, 4, 5, 6, 7])
+        self.assertEqual(preview_arguments('第2段', '.docx')['pages'], [2])
+        self.assertNotIn('pages', preview_arguments('第2段', '.pdf'))
+
+    def test_document_preview_reaches_all_engines(self):
+        settings = json.loads(self.settings.read_text(encoding='utf-8'))
+        settings.update(workspace=str(self.directory), replyDelayMs=0,
+                        approvalContact={'account': self.account, 'id': 'private-1'})
+        path = self.directory / 'transport/data/media-cache/sample.pdf'
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'fixture')
+        with patch.object(self.service, 'run_document', return_value={'ok':True, 'message':'第 21 页 识别结果'}) as read:
+            for index, engine in enumerate(('deepseek', 'codex', 'doubao', 'workbuddy')):
+                with self.subTest(engine=engine):
+                    settings['engine'] = engine
+                    self.settings.write_text(json.dumps(settings), encoding='utf-8')
+                    self.incoming(text='请看第 21 页', attachment={'path': str(path)}, attachment_kind='file', msg_id=engine)
+                    response = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+                    self.request('/api/reminders/ack', {'id':response['id'], 'ok':True})
+                    self.assertEqual(read.call_args.args[1], {'operation':'read', 'pages':[21]})
+                    self.assertIn('第 21 页 识别结果', self.harness.turns[index][3])
+                    self.assertEqual(self.harness.attachments[index]['name'], 'sample.pdf')
+                    if engine in ('doubao', 'workbuddy'):
+                        self.assertNotIn('用 document 分页', self.harness.turns[index][3])
+
+    def test_workbuddy_does_not_submit_restricted_documents(self):
+        from acp_client import AcpError
+        from desktop_client import DesktopApp
+        engine = DesktopApp(self.directory, self.service.stop, self.service.emit, self.service.permission, key='workbuddy')
+        with patch('desktop_client.installed_app', return_value=self.directory / 'WorkBuddy.exe'), \
+             patch('desktop_client.WorkBuddyWindow') as window:
+            with self.assertRaisesRegex(AcpError, '受限权限'):
+                engine.execute({'capability':'attachments'}, '', lambda _: None, lambda *_: None,
+                               '总结文件', lambda **_: '', attachments=[{'path':'example.pdf'}])
+            window.assert_not_called()
+
+    def test_missing_group_file_blocks_stale_attachment(self):
+        settings = json.loads(self.settings.read_text(encoding='utf-8'))
+        settings['routes'][1]['capability'] = 'attachments'
+        self.settings.write_text(json.dumps(settings), encoding='utf-8')
+        path = self.directory / 'transport/data/media-cache/old.txt'
+        path.parent.mkdir(parents=True)
+        path.write_text('old')
+        group = 'group@chatroom'
+        self.incoming(chat_id=group, text='文件', attachment={'path':str(path)}, attachment_kind='file', attachment_only=True)
+        self.incoming(chat_id=group, text='文件缺失', msg_id='missing', attachment_kind='file', attachment_only=True)
+        self.assertEqual([r['state'] for r in self.store.history(self.account, group)], ['attachment', 'attachment'])
+        self.incoming(chat_id=group, at_me=True, text='总结这个文件', msg_id='ask')
+        self.until(lambda: self.harness.turns)
+        self.assertFalse(self.harness.attachments)
+
+    def test_crash_recovery_is_cancelled_on_stop(self):
+        from unittest.mock import Mock
+        from webrige import BridgeSupervisor
+        supervisor = BridgeSupervisor(self.service, self.directory, self.http.server_port)
+        child = Mock(stdout=Mock(__iter__=lambda _: iter(())))
+        child.wait.return_value = 1
+        marker = self.directory / 'test-bridge-stop'
+        supervisor.current = (child, marker)
+        with patch('webrige.threading.Timer') as timer, patch.object(supervisor, '_launch') as launch:
+            supervisor._watch(child, marker)
+            callback = timer.call_args.args[1]
+            supervisor.command('detach')
+            callback()
+            launch.assert_not_called()
+
+    def test_bubbles_keep_tail(self):
+        self.assertEqual(wechat_bubbles('一。二。三。四。', 2), ['一。', '二。 三。 四。'])
+
+    def test_history_is_opt_in_and_never_replied_to(self):
+        group = 'group@chatroom'
+        body = {'account': self.account, 'chat': group, 'items': [
+            dict(sender='p', name='member', text='@bot hello', source='old', created=int(time.time()))]}
+        self.assertEqual(self.service.route('POST', '/api/wechat/history', body)[0], 403)
+        cfg = json.loads(self.settings.read_text(encoding='utf-8'))
+        cfg['routes'][1].update(recordGroup=True, backfillGroup=True)
+        self.settings.write_text(json.dumps(cfg), encoding='utf-8')
+        for i in range(2):
+            self.request('/api/wechat/history', body)
+        self.incoming(chat_id=group, text='ambient', at_me=False)
+        self.assertEqual([r['state'] for r in self.store.history(self.account, group)], ['recorded', 'recorded'])
+        self.assertEqual(self.store.history(self.account, group, before=100), [])
+        self.assertIsNone(self.store.next(self.account))
+        self.assertFalse(self.harness.turns)
+        self.store.forget(self.account, group)
+        self.request('/api/wechat/history', body)
+        self.assertEqual(self.store.history(self.account, group), [])
+
+    def test_library_is_scoped_to_current_turn_and_chat(self):
+        from wechat_tools import scope_tools, LIBRARY_TOOLS
+        from attachments import library_entry, library_matches
+        self.assertEqual(scope_tools('library'), LIBRARY_TOOLS)
+        self.assertFalse(scope_tools('research') | scope_tools('chat'))
+        path = self.directory / 'shared'
+        path.mkdir()
+        (path / 'guide.pdf').write_bytes(b'test')
+        (path / 'secret.txt').write_bytes(b'private')
+        self.assertEqual(library_matches(path, ''), ['guide.pdf'])
+        for invalid in ('../guide.pdf', 'C:/x.pdf', 'guide.pdf:stream', '/guide.pdf', '..\\guide.pdf', 'secret.txt'):
+            with self.assertRaises(ValueError):
+                library_entry(path, invalid)
+        cfg = json.loads(self.settings.read_text(encoding='utf-8'))
+        cfg['routes'][0].update(capability='library', libraryFolder=str(path))
+        self.settings.write_text(json.dumps(cfg), encoding='utf-8')
+        results = []
+        def act(_):
+            send = {'name':'library_send', 'arguments':{'path':'guide.pdf'}}
+            results.append(self.service.tool_action(send))
+            results.append(self.service.tool_action({'name':'library_search', 'arguments':{'keyword':'guide'}}))
+            results.append(self.service.tool_action(send))
+            return 'done'
+        self.harness.action = act
+        self.incoming(text='请把 guide.pdf 发给我')
+        outgoing = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+        self.assertEqual(outgoing['delivery'], 'file')
+        self.assertEqual(Path(outgoing['text']).read_bytes(), b'test')
+        self.request('/api/reminders/ack', {'id':outgoing['id'], 'ok':True})
+        self.until(lambda: len(results) == 3)
+        self.assertEqual([item['ok'] for item in results], [False, True, True])
+
+    def test_archive_local_rules_deduplicate_and_isolate(self):
+        from attachments import archive_attachment
+        folder = self.directory / 'archive'
+        folder.mkdir()
+        source = self.directory / 'GB123.pdf'
+        source.write_bytes(b'document')
+        rule = dict(archiveFolder=str(folder), archiveRules='标准=GB,国标')
+        def archive(chat, name):
+            return archive_attachment(dict(path=str(source), name=name), self.directory, rule, self.account, chat)
+        self.assertEqual(archive('a', source.name), 'archived')
+        self.assertEqual(archive('a', 'other.pdf'), 'duplicate')
+        self.assertEqual(archive('b', source.name), 'archived')
+        self.assertEqual(len(list(folder.glob('*/标准/*/GB123.pdf'))), 2)
+
+    def test_bridge_quote_and_retry_contract(self):
+        stage = Path(os.environ.get('WEBRIGE_TEST_STAGE', ROOT / 'stage'))
+        if not (stage / 'bridge_entry.py').exists():
+            self.skipTest('Requires packaged bridge')
+        (self.directory / 'config.json').write_text(json.dumps(config_for_bridge({}, 'mock')), encoding='utf-8')
+        code = r"""
+import sys, time, sqlite3, json
+from unittest.mock import Mock, patch
+sys.path.insert(0, '.')
+import bridge_entry as entry
+from receiver_mixin import parse_quote_content
+from live_listener import LiveListener
+from runtime_kernel_api import KernelApiError
+from wechatauto.db import WeChatDB
+bridge = entry.WebrigeBridge.__new__(entry.WebrigeBridge)
+bridge.db = Mock(wxid='owner')
+bridge.me = 'owner'
+bridge.bot_url = 'http://127.0.0.1:1/webhook/wechat'
+bridge.token = 'mock'
+bridge.pending = entry.DATA / 'pending.sqlite3'
+bridge.retry_wake = Mock()
+bridge.post_lock = entry.threading.Lock()
+bridge.display_name = lambda chat: 'test'
+bridge.self_identity_ids = lambda: {'owner'}
+bridge._pat_self_names = lambda chat: ['John Smith']
+bridge.db.get_nickname.return_value = 'friend'
+bridge.db._run_msg_query.return_value = [{'local_id': 23, 'shard': 's'}]
+bridge.get_attachment = Mock(return_value={'path': 'fake.png', 'name': 'fake.png'})
+xml = '<msg><appmsg><title><![CDATA[question]]></title><type>57</type><refermsg><type>3</type><svrid>43</svrid></refermsg></appmsg></msg>'
+assert parse_quote_content(xml)[2:] == ('question','43')
+with sqlite3.connect(bridge.pending) as db:
+    db.execute('CREATE TABLE inbox(id TEXT PRIMARY KEY, payload TEXT, created INTEGER)')
+    with patch.object(entry,'settings_at',return_value={'routes':[dict(id='p',account='owner')]}):
+        bridge.on_message(dict(username='p',sender_username='p',local_id=77,content=xml,type=WeChatDB._msg_type_name((57<<32)|49),
+                               local_type=(57<<32)|49,create_time=time.time()),None)
+    data=json.loads(db.execute('SELECT payload FROM inbox').fetchone()[0])
+    assert data['attachment_kind']=='image' and 'question' in data['text'] and not data['attachment_only']
+    assert bridge.get_attachment.call_args.args[0]['local_id']==23
+    with patch('runtime_kernel_api.KernelApi.post',side_effect=[KernelApiError('busy'), {'ok':True}]):
+        bridge.flush_pending()
+        assert db.execute('SELECT count(*) FROM inbox').fetchone()[0]==1
+        bridge.flush_pending()
+        assert db.execute('SELECT count(*) FROM inbox').fetchone()[0]==0
+listener=LiveListener.__new__(LiveListener)
+listener.last_success=time.monotonic()-181
+assert listener.stalled()
+with patch('wechatauto.db.Listener._poll_once'):
+    listener._poll_once()
+assert not listener.stalled()
+from live_listener import is_file, FILE_CODE
+card = '<msg><appmsg><type>6</type><title>scan.pdf</title></appmsg></msg>'
+assert is_file(dict(type='文件/链接/卡片',local_type=49,content=card))
+assert not is_file(dict(type='文件/链接/卡片',local_type=49,content=xml))
+assert not is_file(dict(type='文本',content=card))
+ref = '<msg><appmsg><title>read</title><type>57</type><refermsg><type>49</type><svrid>43</svrid><content><![CDATA['+card+']]></content></refermsg></appmsg></msg>'
+assert parse_quote_content(ref,include_file=True)[4]=='43'
+mock_db = Mock()
+now = int(time.time())
+message = dict(local_id=46,shard='s',sort_seq=now*1000,create_time=now,type='文件/链接/卡片',
+               local_type=FILE_CODE,sender_username='p',content=card)
+mock_db._run_msg_query.side_effect=lambda user,fn:fn([])
+mock_db._shard_rows.return_value=[message]
+mock_db._msg_row_to_dict.return_value=message
+listener = LiveListener(mock_db,now,watermark={'p':now*1000+1000},watermark_file='')
+listener.add_listener('p',Mock())
+with patch('wechatauto.db.Listener._dispatch') as dispatch:
+    listener.recover_files('p',now)
+    listener.recover_files('p',now)
+    listener._dispatch('p',[message])
+    dispatch.assert_called_once_with('p',[message])
+bridge.db=mock_db
+assert bridge.quoted_file('p','someone_else','43') is None
+assert bridge.quoted_file('p','p','43')
+assert bridge.get_attachment.call_args.args[1]=='file'
+bridge.db=Mock(account='owner',wxid='owner',account_dir='test-owner')
+bridge.ACCOUNT={'hwnd':42,'pid':15,'verified':True}
+bridge.wechat_window_alive=Mock(return_value=True)
+bridge._window_account_matches=Mock(return_value=True)
+with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
+     patch.object(entry.BridgeRuntime,'account_send_allowed',return_value=True) as gate, \
+     patch.object(entry.time,'monotonic',return_value=10) as clock:
+    token=entry.TEXT_WINDOW.set([])
+    try:
+        assert all(bridge.account_send_allowed('check') for _ in range(10))
+        bridge._window_account_matches.assert_called_once_with(15)
+        assert gate.call_count>=10
+        bridge.ACCOUNT['hwnd']=43
+        assert not bridge.account_send_allowed('changed window')
+        bridge.ACCOUNT['hwnd']=42
+        bridge.ACCOUNT['pid']=16
+        assert not bridge.account_send_allowed('changed PID')
+        bridge.ACCOUNT['pid']=15
+        gate.return_value=False
+        assert not bridge.account_send_allowed('changed authorization')
+        gate.return_value=True
+        clock.return_value=15
+        bridge._window_account_matches.return_value=False
+        assert not bridge.account_send_allowed('expired')
+        assert bridge._window_account_matches.call_count==2
+    finally:
+        entry.TEXT_WINDOW.reset(token)
+    assert not bridge.account_send_allowed('another attempt')
+    assert bridge._window_account_matches.call_count==3
+"""
+        subprocess.run([str(stage / 'python/python.exe'), '-B', '-c', code], cwd=stage,
+                       env=dict(os.environ, WEBRIGE_BRIDGE_DATA=str(self.directory)), check=True, timeout=25)
+
     def test_bare_group_mention_arms_one_followup_by_the_same_member(self):
         group = 'group@chatroom'
         self.incoming(chat_id=group, sender_id='speaker-1', text='@山桃', at_me=True)
@@ -1426,7 +1889,7 @@ class Verification(unittest.TestCase):
         self.incoming(text='能看见么', msg_id='another-sender', sender_id='other-sender')
         other = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
         self.assertEqual(len(self.harness.attachments), 2)
-        self.assertIn('没有找到与当前发送者匹配的可用图片', self.harness.turns[-1][3])
+        self.assertIn('没有找到与当前发送者匹配的可用附件', self.harness.turns[-1][3])
         self.request('/api/reminders/ack', {'id': other['id'], 'ok': True})
 
     def test_chat_only_group_can_see_images_without_file_tools_or_paths(self):
@@ -2133,6 +2596,7 @@ assert statuses == [0], statuses
         stage = Path(stage_name)
         settings = json.loads(self.settings.read_text(encoding='utf-8'))
         settings['workspace'] = str(self.directory)
+        settings['routes'][1]['capability'] = 'attachments'
         self.settings.write_text(json.dumps(settings), encoding='utf-8')
         cache = self.directory / 'transport' / 'data' / 'media-cache'
         cache.mkdir(parents=True)
@@ -2149,7 +2613,10 @@ assert statuses == [0], statuses
                           'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:p>'
                           '<a:r><a:t>旧</a:t></a:r><a:r><a:t>标题</a:t></a:r></a:p></p:sld>')
         original = source.read_bytes()
-        self.incoming(text='收到文件', attachment={'path': str(source), 'name': source.name}, attachment_only=True)
+        group = 'group@chatroom'
+        self.incoming(chat_id=group, text='收到文件', attachment={'path': str(source), 'name': source.name},
+                      attachment_kind='file', attachment_only=True)
+        self.assertEqual(self.store.history(self.account, group)[0]['state'], 'attachment')
         self.assertEqual(self.harness.turns, [])
         reports = []
 
@@ -2167,15 +2634,15 @@ assert statuses == [0], statuses
             return '操作结束'
 
         self.harness.action = act
-        self.incoming(sender_id='another-sender', text='改 PPT 文件并发给我', msg_id='other')
+        self.incoming(chat_id=group, at_me=True, sender_id='another-sender', text='改 PPT 文件并发给我', msg_id='other')
         other = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
         self.assertEqual(other['text'], '未匹配到附件')
         self.request('/api/reminders/ack', {'id': other['id'], 'ok': True})
         with patch('conversation.__file__', str(stage / 'conversation.py')):
-            self.incoming(text='把 PPT 文件的标题改了并发给我', msg_id='prompt')
+            self.incoming(chat_id=group, at_me=True, text='把 PPT 文件的标题改了并发给我', msg_id='prompt')
             outgoing = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
             self.assertEqual(outgoing['delivery'], 'file')
-            self.assertEqual(outgoing['wxid'], 'private-1')
+            self.assertEqual(outgoing['wxid'], group)
             with ZipFile(outgoing['text']) as edited_deck:
                 self.assertIn('新标题', edited_deck.read('ppt/slides/slide9.xml').decode())
             self.assertEqual(source.read_bytes(), original)

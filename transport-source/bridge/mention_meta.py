@@ -110,7 +110,10 @@ def self_mentioned(db, chat_username, msg, self_ids) -> bool | None:
 
 def group_addressed(db, chat, msg, content, self_ids, names):
     """Keep the account IDs authoritative and only accept a leading plain-text @ as fallback."""
-    from mention import addressed_at_start
+    if __package__:
+        from .mention import addressed_at_start
+    else:
+        from mention import addressed_at_start
 
     if '@' not in content and '＠' not in content:
         return False

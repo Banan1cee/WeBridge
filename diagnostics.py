@@ -42,7 +42,7 @@ def uia_probe(handle, selected):
     import psutil
     import win32gui
     import win32process
-    from wechatauto.uia_driver import WeChatUIA
+    from bridge import uia_boot
 
     hwnd = int(handle)
     if not hwnd or not win32gui.IsWindow(hwnd):
@@ -59,13 +59,12 @@ def uia_probe(handle, selected):
         return {'ok': False, 'detail': 'Windows 拒绝读取微信主进程的账号归属，发送尚不可用。请检查微信和 Webrige 是否由同一 Windows 用户以相同权限运行。'}
     if executable not in {'weixin.exe', 'wechat.exe'} or len(owners) != 1 or next(iter(owners)).name != selected:
         return {'ok': False, 'detail': '无法证明这个微信窗口属于所选账号。'}
-    layout = WeChatUIA(hwnd=hwnd).describe_layout()
-    anchors = layout.get('anchors', {})
-    if not anchors.get('main_window') or not any(anchors.get(name) for name in ('session_list', 'search_box', 'chat_input')):
-        return {'ok': False, 'detail': '窗口已核验，但读不到 UIA 会话控件。请展开所选账号的微信主窗口。'}
-    controls = [title for key, title in (('session_list', '会话列表'), ('search_box', '搜索框'), ('chat_input', '聊天输入框'))
-                if anchors.get(key)]
-    return {'ok': True, 'detail': '所选账号的微信控件树可读。已检测到：' + '、'.join(controls) + '。'}
+    if not uia_boot.is_wechat_account_window(win32gui, hwnd) or win32process.GetWindowThreadProcessId(hwnd)[1] != pid:
+        return {'ok': False, 'detail': '核验期间微信窗口已变化，请重新检查。'}
+    state = uia_boot.tree_state(hwnd, timeout=1.5, account_window=True, verified=True)
+    if state != 'ok':
+        return {'ok': False, 'detail': '账号窗口已核验，未读到原生 UIA 会话列表或输入框。文字和文件将尝试前台画面核验，请保持微信主窗口可见。'}
+    return {'ok': True, 'detail': '已读到所选账号微信主窗口的原生会话列表或聊天输入框。'}
 
 
 def run_uia(health, selected):
@@ -199,8 +198,11 @@ def snapshot(install, state, settings, health, last_seen, ready, uptime, port):
     account = health.get('accountName') or selected
     add('微信账号', verified, (account + ' · ' + (reason or '窗口归属已核验')) if verified else
         (reason or ('等待核验所选账号。' if selected else '请先选择收发消息的微信账号。')))
-    uia = verified and health.get('uiaReady')
-    add('UIA 可用', uia, '桥接能读取所选账号的窗口控件。' if uia else '控件树未就绪。请用「UIA 自检」读取所选账号的控件树。')
+    uia = health.get('uiaReady') if verified else None
+    rows.append({'name': 'UIA 可用', 'ok': uia, 'detail':
+                 '桥接能读取所选账号的窗口控件。' if uia else
+                 '尚未核验所选账号的窗口，暂时无法检查。' if uia is None else
+                 '原生控件未就绪。文字和文件将尝试前台画面核验，可点「UIA 自检」重测。'})
     ffmpeg = (matching and health.get('ffmpeg')) or bool(shutil.which('ffmpeg') or
         (install / 'ffmpeg.exe').is_file() or list((install / 'python/Lib/site-packages/imageio_ffmpeg/binaries').glob('ffmpeg*.exe')))
     add('FFmpeg', ffmpeg, '转换微信媒体的组件可用。' if ffmpeg else '当前未检测到 FFmpeg，部分微信媒体转换可能受影响。')

@@ -291,7 +291,15 @@ def _ensure_com() -> bool:
     return True
 
 # ── 判据 ───────────────────────────────────────────────────────────
-def tree_state(hwnd: int, timeout: float = 1.0, max_nodes: int = 1200, *, account_window=False) -> str:
+def chat_control(control):
+    """For an already verified HWND, narrow WeChat layouts may expose only the editor."""
+    if control.ClassName in SESSION_MARKERS:
+        return True
+    parts = (control.AutomationId or '').casefold().split('.')
+    return 'session_list' in parts or ('chat_input_field' in parts and control.ControlTypeName == 'EditControl')
+
+
+def tree_state(hwnd: int, timeout: float = 1.0, max_nodes: int = 1200, *, account_window=False, verified=False) -> str:
     """看控件树到底物化了没有：'ok' / 'shell' / 'unreachable'。
 
     账号择窗只接受指定句柄自己的会话列表，通用表格不能证明这是聊天主窗。
@@ -324,11 +332,24 @@ def tree_state(hwnd: int, timeout: float = 1.0, max_nodes: int = 1200, *, accoun
         except Exception:
             return "unreachable"
         markers = SESSION_MARKERS
+        if verified:
+            # First try the same native query as the sender. Walking message
+            # history over COM can exhaust the heartbeat before reaching the editor.
+            try:
+                from uiautomation.uiautomation import _AutomationClient
+                client = _AutomationClient.instance().IUIAutomation
+                condition = client.CreatePropertyCondition(auto.PropertyId.AutomationIdProperty, 'chat_input_field')
+                element = root.Element.FindFirst(4, condition)
+                if element and chat_control(auto.Control.CreateControlFromElement(element)):
+                    return 'ok'
+            except Exception:
+                pass
 
     seen = 0
-    stack = [(root, 0)]
+    from collections import deque
+    stack = deque([(root, 0)])
     while stack and seen < max_nodes:
-        node, depth = stack.pop()
+        node, depth = stack.popleft() if verified else stack.pop()
         try:
             kids = node.GetChildren()
         except Exception:
@@ -340,6 +361,8 @@ def tree_state(hwnd: int, timeout: float = 1.0, max_nodes: int = 1200, *, accoun
             if account_window and time.monotonic() >= deadline:
                 return "unreachable"
             try:
+                if account_window and verified and chat_control(k):
+                    return "ok"
                 cn = getattr(k, "ClassName", "") or ""
             except Exception:
                 cn = ""

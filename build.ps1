@@ -106,6 +106,12 @@ try {
         if ($LASTEXITCODE -ge 8) { throw 'Could not stage WebrigeVoice.' }
     }
     if (-not (Test-Path -LiteralPath (Join-Path $voiceStage 'WebrigeVoice.exe'))) { throw 'Missing Webrige voice worker.' }
+    # An embedded Python may use the working directory for temporary files
+    # when Windows TEMP is unavailable. Never package a used WeChat cache.
+    $privateData = Get-ChildItem -LiteralPath $stageRoot -Recurse -Force |
+        Where-Object { $_.Name -match '^(wechatauto_db|wechatauto_keys|keys\.json|.+\.(db|sqlite3)(-.*)?)$' } |
+        Select-Object -First 1
+    if ($privateData) { throw 'Local WeChat data in build stage. Choose a new, empty StageDirectory.' }
     if ($StageOnly) {
         $global:LASTEXITCODE = 0
         return

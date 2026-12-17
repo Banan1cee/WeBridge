@@ -6,6 +6,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 
 internal sealed partial class WorkspaceWindow
@@ -37,6 +38,89 @@ internal sealed partial class WorkspaceWindow
     private bool darkTheme;
     private Button themeButton;
     private Path themeIcon;
+    private bool testingAppearance;
+    private bool Motion
+    {
+        get { return !testingAppearance && SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast
+            && !Object.Equals(Value(settings, "reduceMotion"), true); }
+    }
+    private bool Glass
+    {
+        get { return !SystemParameters.HighContrast && !Object.Equals(Value(settings, "solidPanels"), true); }
+    }
+    private readonly LinearGradientBrush canvasTint = new LinearGradientBrush { StartPoint = new Point(0,0), EndPoint = new Point(1,1) };
+    private readonly SolidColorBrush panelTint = new SolidColorBrush();
+    private readonly SolidColorBrush panelLine = new SolidColorBrush();
+    private readonly SolidColorBrush chromeTint = new SolidColorBrush();
+    private bool acrylic;
+
+    private void RefreshGlass()
+    {
+        var alpha = (byte)(Glass && acrylic ? 174 : 255);
+        canvasTint.GradientStops.Clear();
+        canvasTint.GradientStops.Add(new GradientStop(darkTheme ? Color.FromArgb(alpha, 18, 38, 43) : Color.FromArgb(alpha, 216, 240, 234), 0));
+        canvasTint.GradientStops.Add(new GradientStop(darkTheme ? Color.FromArgb(alpha, 17, 26, 33) : Color.FromArgb(alpha, 242, 246, 249), .55));
+        canvasTint.GradientStops.Add(new GradientStop(darkTheme ? Color.FromArgb(alpha, 27, 37, 56) : Color.FromArgb(alpha, 223, 232, 248), 1));
+        panelTint.Color = ThemeColor("#FFFFFF");
+        panelTint.Opacity = Glass ? (darkTheme ? .83 : .78) : 1;
+        chromeTint.Color = ThemeColor("#F9FCFA");
+        chromeTint.Opacity = Glass ? .72 : 1;
+        panelLine.Color = darkTheme ? Color.FromArgb(32, 182, 231, 230) : Color.FromArgb(210, 255, 255, 255);
+    }
+
+    private void EnterPage(UIElement body)
+    {
+        if (!Motion || !IsLoaded) return;
+        var shift = new TranslateTransform();
+        body.RenderTransform = shift;
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        shift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(9, 0, TimeSpan.FromMilliseconds(210))
+            { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
+        body.BeginAnimation(OpacityProperty, new DoubleAnimation(.24, 1, TimeSpan.FromMilliseconds(170))
+            { FillBehavior = FillBehavior.Stop });
+    }
+
+    private void ButtonFeedback(Button button)
+    {
+        var transform = new TranslateTransform();
+        button.RenderTransform = transform;
+        Action<double> move = delegate(double y)
+        {
+            if (Motion) transform.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(y, TimeSpan.FromMilliseconds(115))
+                { EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut } });
+            else transform.BeginAnimation(TranslateTransform.YProperty, null);
+        };
+        button.MouseEnter += delegate { move(-1); };
+        button.MouseLeave += delegate { move(0); };
+        button.PreviewMouseLeftButtonDown += delegate { move(1); };
+        button.PreviewMouseLeftButtonUp += delegate { move(0); };
+    }
+
+    // A vector illustration kept separate from the foreground so labels stay crisp.
+    private UIElement Aurora()
+    {
+        var scene = new Canvas { Width = 900, Height = 132, ClipToBounds = true, IsHitTestVisible = false };
+        var glow = new RadialGradientBrush(Color.FromArgb(145, 118, 240, 217), Color.FromArgb(0, 18, 159, 171));
+        var light = new Ellipse { Width = 520, Height = 230, Fill = glow };
+        Canvas.SetLeft(light, 375); Canvas.SetTop(light, -88); scene.Children.Add(light);
+        for (int i = 0; i < 26; i++)
+        {
+            double k = (double)i / 25;
+            var curve = new PathFigure { StartPoint = new Point(108, 150 + 36 * k) };
+            curve.Segments.Add(new BezierSegment(new Point(318, 145 - 178 * k), new Point(429, 198 - 60 * k),
+                                                new Point(600, 54 + 55 * k), true));
+            curve.Segments.Add(new BezierSegment(new Point(711, -45 + 158 * k), new Point(781, 96 + 72 * k),
+                                                new Point(934, 18 + 37 * k), true));
+            scene.Children.Add(new Path { Data = new PathGeometry(new[] { curve }), StrokeThickness = .85,
+                Stroke = new SolidColorBrush(Color.FromArgb((byte)(36 + 72 * k), 168, 255, 236)) });
+        }
+        foreach (var pt in new[] { new Point(560, 44), new Point(627, 69), new Point(719, 24), new Point(516, 85) })
+        {
+            var star = new Path { Fill = Brushes.White, Opacity = .86, Data = Geometry.Parse("M0,-5 Q0,0 5,0 Q0,0 0,5 Q0,0 -5,0 Q0,0 0,-5Z") };
+            Canvas.SetLeft(star, pt.X); Canvas.SetTop(star, pt.Y); scene.Children.Add(star);
+        }
+        return new Viewbox { Stretch = Stretch.Fill, Child = scene, IsHitTestVisible = false };
+    }
 
     private Color ThemeColor(string lightColor)
     {
@@ -59,6 +143,7 @@ internal sealed partial class WorkspaceWindow
     private void ApplyAppearance(bool dark)
     {
         darkTheme = dark;
+        RefreshGlass();
         foreach (var item in appearanceBrushes) item.Value.Color = ThemeColor(item.Key);
         foreach (var item in ThemeResources) Resources[item.Key] = new SolidColorBrush(ThemeColor(item.Value));
         Resources["Accent"] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(dark ? "#1B7568" : "#0F665C"));
@@ -72,6 +157,7 @@ internal sealed partial class WorkspaceWindow
         themeButton = HeaderIconButton("切换深色模式", themeIcon, delegate
         {
             ApplyAppearance(!darkTheme);
+            EnterPage(viewport);
             settings[ThemeSetting] = darkTheme ? "dark" : "light";
             Save();
         });
@@ -111,6 +197,28 @@ internal sealed partial class WorkspaceWindow
     {
         base.OnSourceInitialized(args);
         ApplyTitleBarTheme();
+        ApplyBackdrop();
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FrameMargins { public int Left, Right, Top, Bottom; }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmExtendFrameIntoClientArea(IntPtr handle, ref FrameMargins margins);
+
+    private void ApplyBackdrop()
+    {
+        IntPtr handle = new WindowInteropHelper(this).Handle;
+        if (handle == IntPtr.Zero) return;
+        var source = HwndSource.FromHwnd(handle);
+        if (source == null || source.CompositionTarget == null) return;
+        int kind = Glass && RenderCapability.Tier >= 0x10000 ? 3 : 1;
+        int result = DwmSetWindowAttribute(handle, 38, ref kind, sizeof(int));
+        var margins = new FrameMargins { Left = result == 0 && kind == 3 ? -1 : 0 };
+        acrylic = DwmExtendFrameIntoClientArea(handle, ref margins) == 0 && margins.Left == -1;
+        source.CompositionTarget.BackgroundColor = acrylic ? Colors.Transparent : ThemeColor("#F2F7F5");
+        Background = acrylic ? Brushes.Transparent : Brush("#F2F7F5");
+        RefreshGlass();
     }
 
     private void ApplyTitleBarTheme()

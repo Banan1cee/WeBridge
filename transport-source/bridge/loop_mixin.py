@@ -310,6 +310,10 @@ class LoopMixin:
         misses = 0
         while True:
             G.time.sleep(15)
+            if getattr(self.listener, 'stalled', lambda: False)():
+                print('WEBRIGE: 监听已连续 180 秒未完成轮询，正在恢复微信桥接。', flush=True)
+                dump_hang_trace()
+                G.os._exit(7)
             if self.listener_alive():
                 misses = 0
                 continue
@@ -364,7 +368,7 @@ class LoopMixin:
                         native_window, native_ready = window, False
                     if not busy and window[0] and G.uia_boot is not None:
                         try:
-                            native_ready = G.uia_boot.tree_state(window[0], timeout=0.6, account_window=True) == 'ok'
+                            native_ready = G.uia_boot.tree_state(window[0], timeout=1.5, account_window=True, verified=True) == 'ok'
                         except Exception:
                             native_ready = False
                     uia_now = native_ready

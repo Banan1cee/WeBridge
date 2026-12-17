@@ -175,7 +175,7 @@ class ReminderRunner:
                 ok = False if rich else bool(outcome)
                 err = '微信发送结果不确定，禁止自动重发' if uncertain else ("" if ok else "微信发送失败")
                 if rich and (item.get('delivery') == 'file'
-                             or outcome.reason in ('uia_unavailable', 'uia_foreground_unavailable',
+                             or outcome.reason in ('uia_tree_not_ready', 'uia_unavailable', 'uia_foreground_unavailable',
                                                    'uia_clipboard_unavailable', 'uia_editor_focus_unavailable',
                                                    'uia_editor_changed')):
                     err = outcome.reason

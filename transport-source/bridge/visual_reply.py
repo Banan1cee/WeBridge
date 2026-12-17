@@ -15,6 +15,53 @@ from send_input import reply_clipboard
 from bridge_log import log
 
 
+def checked_click(point, ready, wait=.10):
+    """Move first, then submit one left click only if Windows confirms the position."""
+    from ctypes import wintypes
+
+    class Mouse(ctypes.Structure):
+        _fields_ = [('dx', wintypes.LONG), ('dy', wintypes.LONG), ('data', wintypes.DWORD),
+                    ('flags', wintypes.DWORD), ('time', wintypes.DWORD), ('extra', ctypes.c_size_t)]
+
+    class Input(ctypes.Structure):
+        _fields_ = [('type', wintypes.DWORD), ('mouse', Mouse)]
+
+    if not ready():
+        return False
+    user = ctypes.windll.user32
+    # Use one coordinate system across displays and check the actual position.
+    left, top, width, height = (user.GetSystemMetrics(i) for i in (76, 77, 78, 79))
+    x, y = point[0] - left, point[1] - top
+    if not (0 <= x < width and 0 <= y < height):
+        return False
+    move = Input(0, Mouse(dx=int((x+.5)*65536/width), dy=int((y+.5)*65536/height),
+                          flags=0x8000 | 0x4000 | 1))  # absolute, virtual desktop, move
+    if user.SendInput(1, ctypes.byref(move), ctypes.sizeof(Input)) != 1:
+        log('[delivery] stage=pointer reason=move_blocked Windows 未接受鼠标移动，已停止点击')
+        return False
+    for _ in range(5):
+        if win32gui.GetCursorPos() == point:
+            break
+        time.sleep(.01)
+    else:
+        actual = win32gui.GetCursorPos()
+        log('[delivery] stage=pointer reason=move_not_confirmed offset=%d,%d 微信仍在前台，但鼠标未到达目标，已停止点击'
+            % (actual[0]-point[0], actual[1]-point[1]))
+        return False
+    if not ready() or win32gui.GetCursorPos() != point:
+        log('[delivery] stage=pointer reason=target_changed')
+        return False
+    events = (Input * 2)(Input(0, Mouse(flags=2)), Input(0, Mouse(flags=4)))
+    count = user.SendInput(2, events, ctypes.sizeof(Input))
+    if count != 2:
+        if count == 1:
+            user.SendInput(1, ctypes.byref(events[1]), ctypes.sizeof(Input))
+        log('[delivery] stage=pointer reason=click_blocked Windows 未完整接受点击，请检查微信与桥接权限')
+        return False
+    time.sleep(wait)
+    return True
+
+
 def composer(image):
     gray = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2GRAY)
     height, width = gray.shape
@@ -100,7 +147,8 @@ def send_visual_file(runtime, name, username, path, root, validate, gate, deskto
     except Exception as exc:
         log('[delivery] stage=visual_file error=' + type(exc).__name__)
     if not operation.effect_started:
-        return result('failed', 'file composer unavailable')
+        return dict(result('failed', 'file composer unavailable'), reason=operation.result.reason
+                    if operation.result.reason == 'wechat_pointer_failed' else 'file_composer_unavailable')
     if operation.result.status != 'submitted':
         log('[delivery] stage=file_paste state=uncertain reason=' + operation.result.reason)
         return result('unconfirmed', 'file paste not verified; check draft', draft_may_remain=True)
@@ -148,6 +196,12 @@ def send_visual(runtime, text, name, username, operation, *, file_path=None, fil
 
     def hit(point):
         return win32gui.GetAncestor(win32gui.WindowFromPoint(point), 2) == hwnd
+
+    def click(point, wait=.10):
+        if checked_click(point, lambda: foreground() and hit(point), wait):
+            return True
+        operation.record('not_sent', 'wechat_pointer_failed')
+        return False
 
     verified_title = None
 
@@ -215,7 +269,8 @@ def send_visual(runtime, text, name, username, operation, *, file_path=None, fil
                 fields = [(ox+x+w//2, oy+y+h//2) for t,x,y,w,h in MomentsOCR.recognize(search_area)
                           if t.strip() in ('搜索', 'Search') and x > 45*dpi]
                 if len(fields) == 1 and hit(fields[0]) and active():
-                    auto.Click(*fields[0], waitTime=.12)
+                    if not click(fields[0], .12):
+                        return False
                     with reply_clipboard(name) as current:
                         if not current() or not active():
                             return False
@@ -237,7 +292,8 @@ def send_visual(runtime, text, name, username, operation, *, file_path=None, fil
             if len(hits) != 1 or not active() or not hit(hits[0]):
                 log('微信画面没有唯一可见的目标会话行')
                 return False
-            auto.Click(*hits[0])
+            if not click(hits[0]):
+                return False
             for _ in range(3):
                 time.sleep(.25)
                 frame = capture()
@@ -253,7 +309,8 @@ def send_visual(runtime, text, name, username, operation, *, file_path=None, fil
             return False
         # Focus dismisses the dim hint shown in an empty private-chat editor.
         # A click keeps any real draft intact.
-        auto.Click(*point, waitTime=.05)
+        if not click(point, .05):
+            return False
         focused = capture()
         if (not titled(focused) or focused[1:] != frame[1:] or not active()):
             return False

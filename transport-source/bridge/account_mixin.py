@@ -204,6 +204,11 @@ class AccountMixin:
         account_dir = getattr(self.db, 'account_dir', '')
         if not account_dir:
             return None
+        if getattr(G, 'WEBRIGE_NATIVE_UIA', False):
+            from account_binding import database_owner
+            match = database_owner(pid, account_dir)
+            if match is not None:
+                return match
         try:
             opened = psutil.Process(pid).open_files()
         except (psutil.Error, OSError):
@@ -301,8 +306,14 @@ class AccountMixin:
         if getattr(G, 'WEBRIGE_NATIVE_UIA', False) and selected:
             candidates = [window['hwnd'] for window in G.uia_boot._iter_windows()
                           if window.get('process_name') == 'weixin.exe']
-            matched = [(hwnd, pid) for hwnd, pid in G.uia_boot.account_window_candidates(win32gui, win32process, candidates)
-                       if pid and self._window_account_matches(pid) is True]
+            windows = G.uia_boot.account_window_candidates(win32gui, win32process, candidates)
+            owners = {pid: self._window_account_matches(pid) for _, pid in windows if pid}
+            matched = [(hwnd, pid) for hwnd, pid in windows if owners.get(pid) is True]
+            self._account_probe_reason = ''
+            if windows and not matched:
+                self._account_probe_reason = ('已发现微信主窗口，但无法读取账号归属。请检查微信与桥接的运行权限。'
+                                              if not owners or None in owners.values() else
+                                              '已发现微信主窗口，但所选账号的数据库与窗口进程不匹配。请核对账号和微信数据目录。')
             return probe, [], matched
         out = []
         try:
@@ -498,7 +509,8 @@ class AccountMixin:
             G.log('账号窗口：按数据库归属锁定 hwnd=%s' % h)
             return True
         if not cands:
-            self.ACCOUNT.update(verified=False, hwnd=0, why=self._explain_unverified('没扫到微信主窗'))
+            reason = getattr(self, '_account_probe_reason', '') or self._explain_unverified('没扫到微信主窗')
+            self.ACCOUNT.update(verified=False, hwnd=0, pid=0, why=reason)
             return False
         if len(cands) == 1 and not getattr(self, 'acct', ''):
             h, _c, _rows = cands[0]
@@ -673,8 +685,10 @@ class AccountMixin:
             import win32gui
             import win32process
             from wechatauto.uia_driver import WeChatUIA
-            probe = WeChatUIA()
-            hwnds = list(probe._wechat_hwnds() or ())
+            if getattr(G, 'WEBRIGE_NATIVE_UIA', False):
+                hwnds = [r['hwnd'] for r in G.uia_boot._iter_windows() if r.get('process_name') == 'weixin.exe']
+            else:
+                hwnds = list(WeChatUIA()._wechat_hwnds() or ())
         except Exception:
             return None
         return len(G.uia_boot.account_window_candidates(win32gui, win32process, hwnds))

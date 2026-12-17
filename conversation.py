@@ -1544,6 +1544,8 @@ class ConversationService:
                         self.publish(chat)
                         notes = {'sent': '微信已确认发出回复。', 'uncertain': '微信发送状态不确定，请核对原会话。', 'failed': '回传微信失败，请检查窗口状态。'}
                         failures = {
+                            'wechat_pointer_failed': '微信窗口和账号已核验，但未能完成前台点击。请检查微信和 Webrige 是否均以普通权限运行，发送时暂时不要移动鼠标。',
+                            'file_composer_unavailable': '已核验微信账号，但未能确认目标会话或空输入框，文件未粘贴。',
                             'window_not_ready': '回传文件失败，已绑定的微信窗口没有切到前台。',
                             'uia_foreground_unavailable': '回复已生成，但绑定的微信窗口未进入前台，本次未发送。',
                             'uia_unavailable': '回复已生成，但读不到绑定微信窗口的发送控件，本次未发送。请查看「诊断 → UIA 自检」。',

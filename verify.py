@@ -499,7 +499,10 @@ for scenario in ['normal','switch','draft','focus','mismatch']:
  runtime.db.nickname_map.return_value={'u':'Test'}
  win=Mock();win.GetForegroundWindow.return_value=100;win.ClientToScreen.return_value=(0,0)
  win.GetClientRect.return_value=(0,0,800,600);win.GetAncestor.return_value=100
+ win.GetCursorPos.return_value=(285,458)
  auto=Mock();api=Mock();api.SetThreadDpiAwarenessContext.return_value=0;api.GetDpiForWindow.return_value=96
+ api.GetSystemMetrics.side_effect=lambda i: {76:-1920,77:0,78:3840,79:1080}[i]
+ api.SendInput.side_effect=lambda n,*_:n
  image=Image.new('RGB',(800,600),'white')
  if scenario=='draft': image.paste('black',(300,455,355,495))
  def send(key,**kwargs):
@@ -528,7 +531,7 @@ from PIL import Image
 sys.path.insert(0,'bridge')
 import visual_reply as v, sticker_transport as transport
 for user in ['friend','team@chatroom']:
- for scenario in ['ok','tile','draft','wrong','changed','focus','cancel','no_receipt']:
+ for scenario in ['ok','tile','draft','wrong','changed','focus','cancel','no_receipt','blocked','miss']:
   runtime=Mock(ACCOUNT={'hwnd':100,'pid':101})
   runtime.db.nickname_map.return_value={user:'Test'}
   runtime.db.get_messages.return_value=[]
@@ -544,6 +547,9 @@ for user in ['friend','team@chatroom']:
   api=Mock()
   api.GetDpiForWindow.return_value=96
   api.SetThreadDpiAwarenessContext.return_value=0
+  api.GetSystemMetrics.side_effect=lambda i: {76:0,77:0,78:1920,79:1080}[i]
+  api.SendInput.side_effect=lambda n,*_:0 if scenario=='blocked' else n
+  win.GetCursorPos.return_value=(750,380) if scenario=='miss' else (285,458)
   image=Image.new('RGB',(800,600),'white')
   if scenario=='draft': image.paste('black',(300,455,355,495))
   auto=Mock()
@@ -563,8 +569,10 @@ for user in ['friend','team@chatroom']:
   with patch.object(v,'auto',auto),patch.object(v,'win32gui',win),patch.object(v.ctypes.windll,'user32',api),patch.object(v,'composer',return_value=(250,440,540,150)),patch.object(v.ImageGrab,'grab',return_value=image),patch.object(v.MomentsOCR,'recognize',side_effect=labels),patch.object(v,'reply_clipboard',return_value=nullcontext(current)),patch.object(v,'log'),patch.object(transport,'_file_marker',return_value={'name':'报告.docx'}):
    result=v.send_visual_file(runtime,'Test',user,'报告.docx','root',validate,gate,Mock())
   assert events.count('{Enter}')==int(scenario in ['ok','tile','no_receipt']), (scenario,events,result)
-  assert events.count('{Ctrl}v')==int(scenario!='draft') and not auto.RightClick.called
-  assert result['status']==('confirmed' if scenario in ['ok','tile'] else 'failed' if scenario=='draft' else 'unconfirmed'),(scenario,result)
+  assert events.count('{Ctrl}v')==int(scenario not in ['draft','blocked','miss']) and not auto.RightClick.called
+  if scenario in ['blocked','miss']:
+   assert result['reason']=='wechat_pointer_failed' and api.SendInput.call_count==1
+  assert result['status']==('confirmed' if scenario in ['ok','tile'] else 'failed' if scenario in ['draft','blocked','miss'] else 'unconfirmed'),(scenario,result)
 """
         subprocess.run([str(stage / 'python/python.exe'), '-B', '-c', code], cwd=stage, check=True, timeout=25)
 
@@ -639,6 +647,30 @@ for user in ['friend','team@chatroom']:
                 probe.return_value._wechat_hwnds.assert_not_called()
                 probe.return_value._weixin_dll_module.assert_not_called()
             self.assertEqual(matches, [(2, 12)])
+
+    def test_account_file_usage_requires_session_and_independent_database(self):
+        from account_binding import database_owner
+        with tempfile.TemporaryDirectory(dir=ROOT) as folder:
+            selected = Path(folder) / 'selected'
+            other = Path(folder) / 'other'
+            for profile in (selected, other):
+                for file in ('session/session.db', 'contact/contact.db', 'message/message_0.db'):
+                    item = profile / 'db_storage' / file
+                    item.parent.mkdir(parents=True, exist_ok=True)
+                    item.touch()
+            def users(path):
+                return {123} if selected in path.parents else {234}
+            with patch('account_binding._file_users', side_effect=users):
+                self.assertTrue(database_owner(123, selected))
+                self.assertFalse(database_owner(234, selected))
+                self.assertTrue(database_owner(234, other))
+                self.assertFalse(database_owner(345, selected))
+            with patch('account_binding._file_users', return_value={123}):
+                self.assertIs(database_owner(123, selected), False)
+            with patch('account_binding._file_users', side_effect=lambda path: users(path) if path.name=='session.db' else set()):
+                self.assertIsNone(database_owner(123, selected))
+            with patch('account_binding._file_users', side_effect=OSError):
+                self.assertIsNone(database_owner(123, selected))
 
     def test_restored_window_refreshes_uia_before_input(self):
         from contextlib import nullcontext

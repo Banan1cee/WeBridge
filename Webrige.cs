@@ -19,7 +19,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Webrige")]
 [assembly: System.Reflection.AssemblyProduct("Webrige")]
-[assembly: System.Reflection.AssemblyVersion("1.1.4.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.5.0")]
 
 internal static class Program
 {
@@ -100,6 +100,7 @@ internal sealed partial class WorkspaceWindow : Window
     private string SelectedAccount { get { return Text(settings, "wechatAccount"); } }
     private string SelectedAccountId { get { return System.Text.RegularExpressions.Regex.Replace(SelectedAccount, @"_\w{4}$", ""); } }
     private bool accountScanRequested, accountCatalogLoaded, windowVerified, uiaReady;
+    private string accountWindowReason = "";
     private string liveAccountName = "";
     private string bridgeStatus = "已停止";
     private string bridgeState = "stopped";
@@ -504,7 +505,8 @@ internal sealed partial class WorkspaceWindow : Window
         }
         if (uiaStatus != null)
             uiaStatus.Text = windowVerified ? (uiaReady ? "已核验账号窗口 · UIA 可用" : "账号已核验 · UIA 未就绪，发送时尝试前台画面核验") :
-                (bridgeState == "stopped" ? "启动桥接后核验账号窗口" : "正在核验所选账号的窗口");
+                (bridgeState == "stopped" ? "启动桥接后核验账号窗口" :
+                 (accountWindowReason.Length > 0 ? accountWindowReason : "正在核验所选账号的窗口"));
         if (bridgeStop != null) bridgeStop.IsEnabled = bridgeState == "starting" || bridgeState == "running";
         if (bridgeRestart != null) bridgeRestart.IsEnabled = bridgeState == "running" ||
             (bridgeState == "stopped" && SelectedAccount.Length > 0);
@@ -965,6 +967,7 @@ internal sealed partial class WorkspaceWindow : Window
         historyChat = PreviewId;
         liveAccountName = "";
         windowVerified = uiaReady = false;
+        accountWindowReason = "";
         Navigate("wechat");
         if (launched) BridgeCommand("restart_bridge"); else Attach();
     }
@@ -1600,6 +1603,7 @@ internal sealed partial class WorkspaceWindow : Window
                     if (directory.Length > 0 && directory != SelectedAccount) break;
                     liveAccountName = Text(item, "accountName");
                     windowVerified = Object.Equals(Value(item, "windowVerified"), true);
+                    accountWindowReason = Text(item, "accountReason");
                     uiaReady = Object.Equals(Value(item, "uiaReady"), true);
                     SetBridgeState(Text(item, "state", Object.Equals(Value(item, "ready"), true) ? "running" : "stopped"));
                     Status(); Log(Text(item, "message"));

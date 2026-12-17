@@ -571,7 +571,7 @@ class WebrigeBridge(BridgeRuntime):
             if outcome is False:
                 result = last_result()
                 if result and result.reason in ('uia_tree_not_ready', 'uia_unavailable', 'uia_foreground_unavailable', 'uia_clipboard_unavailable',
-                                                'uia_editor_focus_unavailable', 'uia_editor_changed'):
+                                                'uia_editor_focus_unavailable', 'uia_editor_changed', 'wechat_pointer_failed'):
                     return result
             if baseline is not None and isinstance(outcome, SendResult) and outcome.may_have_sent:
                 started = time.monotonic()

@@ -302,7 +302,7 @@ def main():
             if kind == 'uia_check':
                 checked = service.bridge_health
                 selected = account_directory(current)
-                result = run_uia(checked, selected)
+                result = run_uia(checked, selected, current.get('wechatDirectory'))
                 if checked is not service.bridge_health or selected != account_directory(settings_at(settings_path)):
                     emit('diagnostics_feedback', message='微信窗口状态已变化，请重新检查。')
                     return

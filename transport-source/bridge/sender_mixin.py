@@ -221,7 +221,7 @@ class SenderMixin:
         except Exception as exc:
             G.log('微信画面发送异常：', type(exc).__name__)
             handled = operation.result.handled
-        if not operation.effect_started:
+        if not operation.effect_started and operation.result.reason != 'wechat_pointer_failed':
             operation.record('not_sent', reason)
         G.log('微信画面发送阶段=%s 原因=%s' % (operation.result.status, operation.result.reason))
         return handled

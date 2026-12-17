@@ -41,6 +41,7 @@ def running_accounts():
 
 
 def discover(settings, state, live=None):
+    check_windows = live is None and os.name == 'nt'
     live = running_accounts() if live is None else live
     cached = {}
     cache_file = state / 'transport' / 'data' / 'accounts.json'
@@ -57,6 +58,14 @@ def discover(settings, state, live=None):
         roots.add(Path(automatic))
     found = []
     live_keys = {os.path.normcase(os.path.realpath(path)) for path in live}
+    window_pids = set()
+    if check_windows:
+        import uia_boot
+        import win32gui
+        from account_binding import database_owner
+        window_pids = {window['pid'] for window in uia_boot._iter_windows()
+                       if window.get('process_name') == 'weixin.exe'
+                       and uia_boot.is_wechat_account_window(win32gui, window['hwnd'])}
     for root in sorted(roots):
         for name in find_account_dirs(str(root)):
             profile = root / name
@@ -64,7 +73,8 @@ def discover(settings, state, live=None):
                 continue
             found.append({'directory': str(root), 'account': name, 'id': account_wxid(name),
                           'name': cached.get(name, ''),
-                          'live': os.path.normcase(os.path.realpath(profile)) in live_keys})
+                          'live': (os.path.normcase(os.path.realpath(profile)) in live_keys or
+                                   any(database_owner(pid, profile) is True for pid in window_pids))})
     result = {}
     for row in sorted(found, key=lambda item: (not item['live'], item['account'])):
         result.setdefault(row['account'], row)

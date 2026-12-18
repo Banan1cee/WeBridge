@@ -1495,6 +1495,8 @@ class ConversationService:
             wechat_pid = data.get('wechat_pid')
             health = {'account': account, 'accountDir': directory, 'accountName': clean(data.get('account_nick'), 100),
                       'windowVerified': data.get('account_ok') is True, 'uiaReady': data.get('uia') is True,
+                      'uiaShell': data.get('uia_shell') is True and data.get('uia') is not True,
+                      'bridgeLowIntegrity': data.get('bridge_low_integrity') is True,
                       'bridgeElevated': bridge_elevated if type(bridge_elevated) is bool else None,
                       'wechatPid': wechat_pid if data.get('account_ok') is True and type(wechat_pid) is int and wechat_pid > 0 else 0,
                       'windowState': clean(data.get('window'), 180), 'accountReason': clean(data.get('account_why'), 200),
@@ -1544,6 +1546,8 @@ class ConversationService:
                         self.publish(chat)
                         notes = {'sent': '微信已确认发出回复。', 'uncertain': '微信发送状态不确定，请核对原会话。', 'failed': '回传微信失败，请检查窗口状态。'}
                         failures = {
+                            'wechat_obscured': '微信账号已核验，但会话标题或输入框被遮挡，未执行发送。请让微信主窗口完整显示在前台。',
+                            'file_policy_changed': '发送文件前会话权限或任务状态已改变，已取消。',
                             'wechat_pointer_failed': '微信窗口和账号已核验，但未能完成前台点击。请检查微信和 Webrige 是否均以普通权限运行，发送时暂时不要移动鼠标。',
                             'file_composer_unavailable': '已核验微信账号，但未能确认目标会话或空输入框，文件未粘贴。',
                             'window_not_ready': '回传文件失败，已绑定的微信窗口没有切到前台。',
@@ -1559,6 +1563,10 @@ class ConversationService:
                             'ocr_gate_changed': '兜底发送前的核对没有通过，本次未发送。',
                         }
                         note = failures.get(reason, notes[status]) if status == 'failed' and isinstance(reason, str) else notes[status]
+                        if status == 'uncertain' and reason == 'file_paste_empty':
+                            note = '粘贴文件后微信输入框仍为空，未按发送。请核对会话并检查微信和 Webrige 的运行权限。'
+                        elif status == 'uncertain' and reason == 'file_paste_unverified':
+                            note = '粘贴后无法核对微信会话或附件，未确认发送。请检查输入框和发出记录，不会自动重发。'
                         self.emit('log', message=note)
                     return 200, {'ok': True}
         return 404, {'ok': False}

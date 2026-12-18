@@ -350,8 +350,12 @@ class LoopMixin:
             bridge_elevated = bool(ctypes.windll.shell32.IsUserAnAdmin())
         except (AttributeError, OSError):
             bridge_elevated = None
+        from uia_boot import low_integrity
+        restricted = low_integrity()
+        if restricted:
+            G.log_warn('桥接运行在低完整性级别，Windows 可能阻止点击和粘贴。请从正常安装目录启动 Webrige。')
         native_window = (0, 0)
-        native_ready = False
+        native_state = None
         while True:
             try:
                 resting = False
@@ -365,13 +369,13 @@ class LoopMixin:
                     else:
                         window = (0, 0)
                     if window != native_window:
-                        native_window, native_ready = window, False
+                        native_window, native_state = window, None
                     if not busy and window[0] and G.uia_boot is not None:
                         try:
-                            native_ready = G.uia_boot.tree_state(window[0], timeout=1.5, account_window=True, verified=True) == 'ok'
+                            native_state = G.uia_boot.tree_state(window[0], timeout=1.5, account_window=True, verified=True)
                         except Exception:
-                            native_ready = False
-                    uia_now = native_ready
+                            native_state = 'unreachable'
+                    uia_now = native_state == 'ok'
                 elif self.foreground_is_moments():
                     uia_now = self.UIA_CACHE.get('u') is not None
                 elif not resting and G.SEND_STATE.get('active'):
@@ -423,6 +427,8 @@ class LoopMixin:
                     payload['window_hwnd'] = int(self.ACCOUNT.get('hwnd') or 0)
                     payload['wechat_pid'] = int(self.ACCOUNT.get('pid') or 0)
                 payload['bridge_elevated'] = bridge_elevated
+                payload['bridge_low_integrity'] = restricted
+                payload['uia_shell'] = native_state == 'shell'
                 headers = {'x-whale-bridge': '1'}
                 if self.token:
                     headers['x-bot-token'] = self.token

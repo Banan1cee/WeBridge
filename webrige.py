@@ -308,6 +308,7 @@ def main():
                     return
                 if checked.get('windowVerified') and checked.get('accountDir') == selected:
                     checked['uiaReady'] = result.get('ok') is True
+                    checked['uiaShell'] = result.get('fallback') is True
                 emit('uia_check', accountDir=selected, **result)
                 return
             if kind == 'diagnostic_logs':

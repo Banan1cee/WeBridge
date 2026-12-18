@@ -19,7 +19,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Webrige")]
 [assembly: System.Reflection.AssemblyProduct("Webrige")]
-[assembly: System.Reflection.AssemblyVersion("1.1.5.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.6.0")]
 
 internal static class Program
 {
@@ -1618,7 +1618,13 @@ internal sealed partial class WorkspaceWindow : Window
                     string detail = Text(item, "detail");
                     SetDiagnosticHint(detail);
                     var uiaCheck = diagnosticChecks.FirstOrDefault(row => Text(row, "name") == "UIA 可用");
-                    if (uiaCheck != null) { uiaCheck["ok"] = Value(item, "ok"); uiaCheck["detail"] = detail; RenderDiagnosticChecks(); }
+                    if (uiaCheck != null)
+                    {
+                        uiaCheck["ok"] = Value(item, "ok");
+                        uiaCheck["fallback"] = Value(item, "fallback");
+                        uiaCheck["detail"] = detail;
+                        RenderDiagnosticChecks();
+                    }
                     MessageBox.Show(this, detail, "UIA 自检");
                     break;
                 case "diagnostic_report":

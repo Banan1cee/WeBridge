@@ -494,11 +494,19 @@ from PIL import Image
 sys.path.insert(0, 'bridge')
 import visual_reply as v
 from send_attempt import SendOperation
-for scenario in ['normal','switch','draft','focus','mismatch']:
+v.CARET_WAIT=0
+for scenario in ['normal','switch','draft','focus','mismatch','covered','uncovered','lost_during_raise','covered_after_paste']:
  runtime=Mock(ACCOUNT={'hwnd':100,'pid':101})
  runtime.db.nickname_map.return_value={'u':'Test'}
  win=Mock();win.GetForegroundWindow.return_value=100;win.ClientToScreen.return_value=(0,0)
  win.GetClientRect.return_value=(0,0,800,600);win.GetAncestor.return_value=100
+ if scenario in ('covered','uncovered','lost_during_raise'):
+  win.GetAncestor.return_value=222
+  def raise_window(*args):
+   assert args[:2]==(100,0)
+   if scenario=='uncovered': win.GetAncestor.return_value=100
+   if scenario=='lost_during_raise': win.GetForegroundWindow.return_value=222
+  win.SetWindowPos.side_effect=raise_window
  win.GetCursorPos.return_value=(285,458)
  auto=Mock();api=Mock();api.SetThreadDpiAwarenessContext.return_value=0;api.GetDpiForWindow.return_value=96
  api.GetSystemMetrics.side_effect=lambda i: {76:-1920,77:0,78:3840,79:1080}[i]
@@ -507,6 +515,7 @@ for scenario in ['normal','switch','draft','focus','mismatch']:
  if scenario=='draft': image.paste('black',(300,455,355,495))
  def send(key,**kwargs):
   if key=='{Ctrl}v' and scenario=='switch': runtime.ACCOUNT['pid']=222
+  if key=='{Ctrl}v' and scenario=='covered_after_paste': win.GetAncestor.return_value=222
   if key=='{Ctrl}c' and scenario=='focus': win.GetForegroundWindow.return_value=303
  auto.SendKeys.side_effect=send
  current=lambda verify_copy=False:not (verify_copy and scenario=='mismatch')
@@ -514,7 +523,10 @@ for scenario in ['normal','switch','draft','focus','mismatch']:
  with patch.object(v,'auto',auto),patch.object(v,'win32gui',win),patch.object(v.ctypes.windll,'user32',api),patch.object(v,'composer',return_value=(250,440,540,150)),patch.object(v.ImageGrab,'grab',return_value=image),patch.object(v.MomentsOCR,'recognize',return_value=[('Test',35,10,70,20)]),patch.object(v,'reply_clipboard',return_value=nullcontext(current)),patch.object(v,'log'):
   v.send_visual(runtime,'test','Test','u',op)
  keys=[c.args[0] for c in auto.SendKeys.call_args_list]
- assert keys.count('{Enter}')==int(scenario=='normal') and not auto.RightClick.called
+ assert keys.count('{Enter}')==int(scenario in ('normal','uncovered')) and not auto.RightClick.called
+ assert win.SetWindowPos.call_count==int(scenario in ('covered','uncovered','lost_during_raise'))
+ if scenario in ('covered','lost_during_raise'):
+  assert op.result.reason=='wechat_obscured' and not keys and not api.SendInput.called
  assert not runtime.force_send_foreground.called
 """
         subprocess.run([str(stage / 'python/python.exe'), '-B', '-c', code], cwd=stage, check=True, timeout=25)
@@ -531,7 +543,8 @@ from PIL import Image
 sys.path.insert(0,'bridge')
 import visual_reply as v, sticker_transport as transport
 for user in ['friend','team@chatroom']:
- for scenario in ['ok','tile','draft','wrong','changed','focus','cancel','no_receipt','blocked','miss']:
+ for scenario in ['ok','blink','delayed','empty','tile','expanded','moved','draft','wrong','changed','focus','cancel','no_receipt','blocked','miss']:
+  v.CARET_WAIT=.66 if scenario=='blink' else 0
   runtime=Mock(ACCOUNT={'hwnd':100,'pid':101})
   runtime.db.nickname_map.return_value={user:'Test'}
   runtime.db.get_messages.return_value=[]
@@ -554,6 +567,15 @@ for user in ['friend','team@chatroom']:
   if scenario=='draft': image.paste('black',(300,455,355,495))
   auto=Mock()
   events=[]
+  frames=[]
+  def grab(*args,**kwargs):
+   frame=image.copy()
+   if scenario=='blink' and not frames:
+    frame.paste('black',(264,454,266,470))
+   frames.append('{Ctrl}v' in events)
+   if frames[-1] and scenario!='empty' and (scenario!='delayed' or sum(frames)>2):
+    frame.paste('black',(300,455,355,495))
+   return frame
   def send(key,**kw):
    events.append(key)
    if key=='{Ctrl}v' and scenario=='focus':win.GetForegroundWindow.return_value=200
@@ -564,15 +586,26 @@ for user in ['friend','team@chatroom']:
   def gate():
    return not (scenario=='cancel' and '{Ctrl}v' in events)
   def labels(im,**kw):
+   if scenario=='ok':assert im.height<=80, 'unnecessary tile OCR'
    return [('报告.docx',0,0,40,10),('10KB',0,12,40,10)] if scenario=='tile' and im.height>80 else [('Test',35,10,70,20)]
+  def editor(im):
+   if '{Ctrl}v' in events:
+    if scenario=='expanded':return (250,400,540,190)
+    if scenario=='moved':return (270,400,520,190)
+   return (250,440,540,150)
   current=lambda verify_copy=False:not (verify_copy and scenario in ['wrong','tile'])
   with patch.object(v,'auto',auto),patch.object(v,'win32gui',win),patch.object(v.ctypes.windll,'user32',api),patch.object(v,'composer',return_value=(250,440,540,150)),patch.object(v.ImageGrab,'grab',return_value=image),patch.object(v.MomentsOCR,'recognize',side_effect=labels),patch.object(v,'reply_clipboard',return_value=nullcontext(current)),patch.object(v,'log'),patch.object(transport,'_file_marker',return_value={'name':'报告.docx'}):
+   v.composer.side_effect=editor
+   v.ImageGrab.grab.side_effect=grab
    result=v.send_visual_file(runtime,'Test',user,'报告.docx','root',validate,gate,Mock())
-  assert events.count('{Enter}')==int(scenario in ['ok','tile','no_receipt']), (scenario,events,result)
+  success=scenario in ['ok','tile','expanded','blink','delayed']
+  assert events.count('{Enter}')==int(success or scenario=='no_receipt'), (scenario,events,result)
+  if scenario=='blink':assert not api.SendInput.called
+  if scenario=='empty':assert events==['{Ctrl}v'] and result['reason']=='file_paste_empty'
   assert events.count('{Ctrl}v')==int(scenario not in ['draft','blocked','miss']) and not auto.RightClick.called
   if scenario in ['blocked','miss']:
    assert result['reason']=='wechat_pointer_failed' and api.SendInput.call_count==1
-  assert result['status']==('confirmed' if scenario in ['ok','tile'] else 'failed' if scenario in ['draft','blocked','miss'] else 'unconfirmed'),(scenario,result)
+  assert result['status']==('confirmed' if success else 'failed' if scenario in ['draft','blocked','miss'] else 'unconfirmed'),(scenario,result)
 """
         subprocess.run([str(stage / 'python/python.exe'), '-B', '-c', code], cwd=stage, check=True, timeout=25)
 
@@ -1082,6 +1115,12 @@ class Verification(unittest.TestCase):
         self.request('/api/bridge/heartbeat', heartbeat, token='second-transport')
         self.assertIs(self.service.bridge_health['bridgeElevated'], False)
         self.assertEqual(self.service.bridge_health['wechatPid'], 4321)
+        self.assertFalse(self.service.bridge_health['uiaShell'])
+        heartbeat.update(uia=False, uia_shell=True, bridge_low_integrity=True)
+        self.request('/api/bridge/heartbeat', heartbeat, token='second-transport')
+        self.assertTrue(self.service.bridge_health['bridgeLowIntegrity'])
+        self.assertTrue(self.service.bridge_health['uiaShell'])
+        self.assertFalse(self.service.bridge_health['uiaReady'])
         item = self.request('/api/reminders/due', token='second-transport')['items'][0]
         self.assertEqual(item['text'], '新账号待发')
         self.request('/api/reminders/ack', {'id': item['id'], 'ok': True}, token='second-transport')
@@ -1176,6 +1215,13 @@ class Verification(unittest.TestCase):
                 self.assertIs(row['ok'], expected)
                 self.assertEqual('微信权限更高' in row['detail'], expected is False)
         self.assertIn('预检', wechat_permission_check(False, False, True)['detail'])
+
+    def test_restricted_bridge_is_not_normal_desktop_even_for_non_admin_wechat(self):
+        from diagnostics import wechat_permission_check
+        for elevated in (None, False, True):
+            row = wechat_permission_check(False, elevated, False, restricted=True)
+            self.assertIs(row['ok'], False)
+            self.assertIn('低完整性', row['detail'])
 
     def test_account_discovery_includes_logged_in_profiles_in_different_roots(self):
         from wechat_accounts import discover

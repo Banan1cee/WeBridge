@@ -14,6 +14,50 @@ from moments_ocr import MomentsOCR
 from send_input import reply_clipboard
 from bridge_log import log
 
+CARET_WAIT = .66
+
+
+def exposed(hwnd, foreground, *, recover=False):
+    """Foreground ownership alone doesn't prove the pixels belong to WeChat."""
+    if not foreground():
+        return False
+    origin = win32gui.ClientToScreen(hwnd, (0, 0))
+    _, _, width, height = win32gui.GetClientRect(hwnd)
+    if width < 500 or height < 360:
+        return False
+    dpi = ctypes.windll.user32.GetDpiForWindow(hwnd) / 96
+
+    def clear():
+        if not foreground() or win32gui.ClientToScreen(hwnd, (0, 0)) != origin:
+            return False
+        if tuple(win32gui.GetClientRect(hwnd)[2:]) != (width, height):
+            return False
+        # Check the title, navigation pane and editor before using screen pixels.
+        for y in (round(50*dpi), height//2, height-round(55*dpi)):
+            for x in (width//8, width//4, width//3, width//2, 3*width//4):
+                point = (origin[0]+x, origin[1]+y)
+                if win32gui.GetAncestor(win32gui.WindowFromPoint(point), 2) != hwnd:
+                    return False
+        return foreground()
+
+    if clear():
+        return True
+    if not recover or not foreground():
+        return False
+    # Only raise the already-foreground window once, before any input. Don't
+    # change topmost state, placement, size or the user's newly selected app.
+    try:
+        win32gui.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200)
+    except win32gui.error:
+        return False
+    for _ in range(6):
+        time.sleep(.08)
+        if not foreground():
+            return False
+        if clear():
+            return True
+    return False
+
 
 def checked_click(point, ready, wait=.10):
     """Move first, then submit one left click only if Windows confirms the position."""
@@ -60,6 +104,23 @@ def checked_click(point, ready, wait=.10):
         return False
     time.sleep(wait)
     return True
+
+
+def editor_marks(image, box, dpi):
+    x, y, w, h = box
+    edit = image.crop((x+int(10*dpi), y+int(5*dpi), x+w-int(10*dpi), y+h-int(35*dpi)))
+    if min(edit.size) < 10:
+        return 'unknown'
+    pixels = np.asarray(edit, dtype=np.int16)
+    contrast = np.max(np.abs(pixels - np.median(pixels, axis=(0, 1))), axis=2)
+    ys, xs = np.nonzero(contrast > 25)
+    if not len(xs):
+        return 'blank'
+    if (xs.max()-xs.min()+1 <= max(2, round(2.5*dpi)) and xs.max() <= 10*dpi
+            and ys.min() <= 16*dpi and 10*dpi <= ys.max()-ys.min()+1 <= 24*dpi
+            and len(xs) == (xs.max()-xs.min()+1) * (ys.max()-ys.min()+1)):
+        return 'caret'
+    return 'draft' if np.count_nonzero(contrast > 65) > round(4*dpi)*round(24*dpi) else 'hint'
 
 
 def composer(image):
@@ -148,10 +209,12 @@ def send_visual_file(runtime, name, username, path, root, validate, gate, deskto
         log('[delivery] stage=visual_file error=' + type(exc).__name__)
     if not operation.effect_started:
         return dict(result('failed', 'file composer unavailable'), reason=operation.result.reason
-                    if operation.result.reason == 'wechat_pointer_failed' else 'file_composer_unavailable')
+                    if operation.result.reason in ('wechat_pointer_failed', 'wechat_obscured') else 'file_composer_unavailable')
     if operation.result.status != 'submitted':
         log('[delivery] stage=file_paste state=uncertain reason=' + operation.result.reason)
-        return result('unconfirmed', 'file paste not verified; check draft', draft_may_remain=True)
+        reason = 'file_paste_empty' if operation.result.reason == 'file_paste_empty' else 'file_paste_unverified'
+        return dict(result('unconfirmed', 'file paste not verified; check draft', draft_may_remain=True),
+                    reason=reason)
     return confirm_delivery(db, username, baseline, identity, allowed, timeout=20, marker=marker, strict=True)
 
 
@@ -183,7 +246,7 @@ def send_visual(runtime, text, name, username, operation, *, file_path=None, fil
                 and foreground())
 
     def capture():
-        if not foreground():
+        if not exposed(hwnd, foreground):
             return None
         x, y = win32gui.ClientToScreen(hwnd, (0, 0))
         _, _, w, h = win32gui.GetClientRect(hwnd)
@@ -191,7 +254,7 @@ def send_visual(runtime, text, name, username, operation, *, file_path=None, fil
             return None
         im = ImageGrab.grab((x, y, x+w, y+h), all_screens=True)
         box = composer(im)
-        if foreground():
+        if exposed(hwnd, foreground) and win32gui.ClientToScreen(hwnd, (0, 0)) == (x, y):
             return im, box, (x, y)
 
     def hit(point):
@@ -245,6 +308,12 @@ def send_visual(runtime, text, name, username, operation, *, file_path=None, fil
         return False
 
     def prepare():
+        if not active():
+            return False
+        if not exposed(hwnd, foreground, recover=True):
+            log('[delivery] stage=visual reason=wechat_obscured 微信窗口被遮挡或已切换，未进行输入')
+            operation.record('not_sent', 'wechat_obscured')
+            return False
         frame = capture()
         if not frame:
             log('微信画面未定位到前台聊天输入框')
@@ -289,8 +358,11 @@ def send_visual(runtime, text, name, username, operation, *, file_path=None, fil
                                     if t == name and y > 80*dpi and x > 45*dpi]
                             if hits:
                                 break
-            if len(hits) != 1 or not active() or not hit(hits[0]):
-                log('微信画面没有唯一可见的目标会话行')
+            if len(hits) != 1:
+                log('[delivery] stage=sidebar matches=%d 微信画面没有唯一可见的目标会话行' % len(hits))
+                return False
+            if not active() or not exposed(hwnd, foreground) or not hit(hits[0]):
+                log('[delivery] stage=sidebar reason=target_changed 会话行被遮挡或发送条件已变化')
                 return False
             if not click(hits[0]):
                 return False
@@ -307,26 +379,33 @@ def send_visual(runtime, text, name, username, operation, *, file_path=None, fil
         point = (ox+x+int(35*dpi), oy+y+int(18*dpi))
         if not active() or not hit(point):
             return False
-        # Focus dismisses the dim hint shown in an empty private-chat editor.
-        # A click keeps any real draft intact.
-        if not click(point, .05):
+        # In an already focused conversation, a blinking caret proves focus
+        # without moving the user's pointer. A static line is not sufficient.
+        first = editor_marks(im, frame[1], dpi)
+        blinking = False
+        if first in ('blank', 'caret'):
+            deadline = time.monotonic() + CARET_WAIT
+            while time.monotonic() < deadline:
+                time.sleep(.065)
+                sample = capture()
+                if not titled(sample) or sample[1:] != frame[1:]:
+                    return False
+                state = editor_marks(sample[0], sample[1], dpi)
+                if state not in ('blank', 'caret'):
+                    return False
+                if state != first:
+                    blinking = True
+                    break
+        if blinking:
+            log('[delivery] stage=focus evidence=blinking_caret')
+        elif not active() or not click(point, .05):
             return False
         focused = capture()
         if (not titled(focused) or focused[1:] != frame[1:] or not active()):
             return False
-        im = focused[0]
-        edit = im.crop((x+int(10*dpi), y+int(5*dpi), x+w-int(10*dpi), y+h-int(35*dpi)))
-        if min(edit.size) < 10:
-            return False
-        pixels = np.asarray(edit, dtype=np.int16)
-        contrast = np.max(np.abs(pixels - np.median(pixels, axis=(0, 1))), axis=2)
-        marks = contrast > 25
-        ys, xs = np.nonzero(marks)
-        caret_only = (len(xs) and xs.max()-xs.min()+1 <= max(2, round(2.5*dpi))
-                      and xs.max() <= 10*dpi and 10*dpi <= ys.max()-ys.min()+1 <= 24*dpi
-                      and len(xs) == (xs.max()-xs.min()+1) * (ys.max()-ys.min()+1))
-        hint = marks.any() and not caret_only
-        if hint and np.count_nonzero(contrast > 65) > round(4*dpi)*round(24*dpi):
+        state = editor_marks(focused[0], focused[1], dpi)
+        hint = state == 'hint'
+        if state in ('unknown', 'draft') or (blinking and hint):
             log('微信画面输入框存在内容，本次未粘贴')
             return False
         options = {'file_path': file_path} if file_path is not None else {}
@@ -347,9 +426,16 @@ def send_visual(runtime, text, name, username, operation, *, file_path=None, fil
                     return False
             if file_path is not None:
                 def file_card(frame):
-                    if not titled(frame) or frame[1:] != focused[1:]:
+                    if not titled(frame) or frame[2] != focused[2] or frame[0].size != focused[0].size:
                         return None
-                    return frame[0].crop((x+int(10*dpi), y+int(5*dpi), x+w-int(10*dpi), y+h-int(35*dpi)))
+                    # A file tile can expand the same editor upwards. Keep
+                    # both sides, the bottom and the window origin pinned.
+                    cx, cy, cw, ch = frame[1]
+                    if (cx, cw, cy+ch) != (x, w, y+h) or cy > y:
+                        return None
+                    if not hit((ox+cx+int(35*dpi), oy+cy+int(18*dpi))):
+                        return None
+                    return frame[0].crop((cx+int(10*dpi), cy+int(5*dpi), cx+cw-int(10*dpi), cy+ch-int(35*dpi)))
 
                 def card_matches(card):
                     # WeChat can render a document tile without exporting
@@ -363,35 +449,57 @@ def send_visual(runtime, text, name, username, operation, *, file_path=None, fil
                             return True
                     return False
 
+                empty_after_paste = False
+
                 def paste_file():
-                    auto.SendKeys('{Ctrl}v', waitTime=.22)
-                    card = file_card(capture())
-                    if not current() or not active() or card is None:
-                        log('[delivery] stage=file_paste reason=target_changed')
+                    nonlocal empty_after_paste
+                    auto.SendKeys('{Ctrl}v', waitTime=.12)
+                    # Allow a slow tile to appear without repeating Ctrl+V.
+                    for attempt in range(10):
+                        if attempt:
+                            time.sleep(.10)
+                        frame = capture()
+                        card = file_card(frame)
+                        if card is None or not current() or not active():
+                            log('[delivery] stage=file_paste reason=target_changed')
+                            return False
+                        if editor_marks(frame[0], frame[1], dpi) not in ('blank', 'caret'):
+                            break
+                    else:
+                        empty_after_paste = True
+                        log('[delivery] stage=file_paste reason=empty_after_paste enter=0')
                         return False
-                    visual = card_matches(card)
-                    if not visual:
-                        if not active() or not current() or not titled(capture()):
-                            return False
-                        auto.SendKeys('{Ctrl}a', waitTime=.04)
-                        if not foreground():
-                            return False
-                        auto.SendKeys('{Ctrl}c', waitTime=.15)
-                        if not current(verify_copy=True):
-                            log('[delivery] stage=file_paste reason=file_copy_mismatch')
+                    # Prefer an exact, single-file clipboard round trip. Only
+                    # read the tile if WeChat left our clipboard untouched.
+                    if not current() or not foreground():
+                        return False
+                    auto.SendKeys('{Ctrl}a', waitTime=.04)
+                    if not foreground():
+                        return False
+                    auto.SendKeys('{Ctrl}c', waitTime=.10)
+                    copied = current(verify_copy=True)
+                    if not copied:
+                        if not current() or not active() or not card_matches(card):
+                            log('[delivery] stage=file_paste reason=file_copy_mismatch enter=0')
                             return False
                     if not file_check() or not active():
                         return False
                     final = file_card(capture())
-                    if (final is None or (visual and final.tobytes() != card.tobytes())
+                    if (final is None or (not copied and not card_matches(final))
                             or not current() or not foreground()):
                         log('[delivery] stage=file_paste reason=guard_changed')
                         return False
                     auto.SendKeys('{Enter}', waitTime=.05)
                     return True
 
-                return (file_check() and active() and titled(capture()) and current() and foreground()
+                before = capture()
+                handled = (titled(before) and before[1:] == focused[1:]
+                        and editor_marks(before[0], before[1], dpi) in (('hint',) if hint else ('blank','caret'))
+                        and file_check() and active() and current() and foreground()
                         and operation.opaque('wechat_visual_file', paste_file))
+                if empty_after_paste:
+                    operation.record('uncertain', 'file_paste_empty')
+                return handled
 
             def paste():
                 auto.SendKeys('{Ctrl}v', waitTime=.08)

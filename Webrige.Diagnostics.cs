@@ -132,13 +132,15 @@ internal sealed partial class WorkspaceWindow
         {
             object status = Value(row, "ok");
             bool ok = Object.Equals(status, true);
-            var mark = status == null ? Label("–", 16, true, "#52686B")
+            bool fallback = Object.Equals(Value(row, "fallback"), true);
+            var mark = fallback ? Label("i", 16, true, "#98711B")
+                : status == null ? Label("–", 16, true, "#52686B")
                 : Label(ok ? "✓" : "✕", 16, true, ok ? "#126D4D" : "#BA343B");
             mark.Width = 22;
             var item = new DockPanel { Margin = new Thickness(0, 0, 0, 7) };
             DockPanel.SetDock(mark, Dock.Left);
             item.Children.Add(mark);
-            item.Children.Add(Column(Label(Text(row, "name"), 13, true), Label(Text(row, "detail"), 12, false, "#52686B")));
+            item.Children.Add(Column(Label(fallback ? "原生 UIA 未就绪 · 前台粘贴" : Text(row, "name"), 13, true), Label(Text(row, "detail"), 12, false, "#52686B")));
             diagnosticCheckList.Children.Add(item);
         }
         diagnosticPathList.Children.Clear();

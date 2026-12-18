@@ -53,6 +53,25 @@ LARGEST_PICK_MIN_AREA = 500000
 
 
 # ── 挑窗口 ─────────────────────────────────────────────────────────
+def low_integrity():
+    """A non-admin process can still be below normal desktop integrity."""
+    try:
+        import win32api
+        import win32security
+        import pywintypes
+    except ImportError:
+        return None
+    try:
+        token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), 8)  # TOKEN_QUERY
+        try:
+            sid = win32security.GetTokenInformation(token, 25)[0]  # TokenIntegrityLevel
+            return sid.GetSubAuthority(sid.GetSubAuthorityCount() - 1) < 0x2000
+        finally:
+            token.Close()
+    except (AttributeError, IndexError, OSError, pywintypes.error):
+        return None
+
+
 def is_wechat_main_title(title: str) -> bool:
     """只匹配客户端的主窗标题，避免把设置、登录提示和独立聊天窗算进去。"""
     return (title or "").strip().casefold() in ("微信", "weixin", "wechat")

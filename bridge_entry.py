@@ -529,11 +529,15 @@ class WebrigeBridge(BridgeRuntime):
                         finally:
                             TEXT_WINDOW.reset(token)
                     status = result['status']
-                    print('WEBRIGE: 文件发送回执 ' + status, flush=True)
+                    reason = result.get('reason', '')
+                    if not reason and status == 'cancelled':
+                        reason = 'file_policy_changed'
+                    print('WEBRIGE: 文件发送回执 ' + status + (' / ' + reason if reason else ''), flush=True)
                     if status == 'unconfirmed':
-                        return SendResult('uncertain', 'file_unconfirmed', True)
+                        return SendResult('uncertain', reason if reason in ('file_paste_empty', 'file_paste_unverified')
+                                          else 'file_unconfirmed', True)
                     if status != 'confirmed':
-                        return SendResult('not_sent', result.get('reason', 'file_not_sent'))
+                        return SendResult('not_sent', reason or 'file_not_sent')
                     return True
                 else:
                     status = self.publish_moment(identifier, text)
@@ -571,7 +575,8 @@ class WebrigeBridge(BridgeRuntime):
             if outcome is False:
                 result = last_result()
                 if result and result.reason in ('uia_tree_not_ready', 'uia_unavailable', 'uia_foreground_unavailable', 'uia_clipboard_unavailable',
-                                                'uia_editor_focus_unavailable', 'uia_editor_changed', 'wechat_pointer_failed'):
+                                                'uia_editor_focus_unavailable', 'uia_editor_changed', 'wechat_pointer_failed',
+                                                'wechat_obscured'):
                     return result
             if baseline is not None and isinstance(outcome, SendResult) and outcome.may_have_sent:
                 started = time.monotonic()

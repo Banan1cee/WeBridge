@@ -177,7 +177,7 @@ class ReminderRunner:
                 if rich and (item.get('delivery') == 'file'
                              or outcome.reason in ('uia_tree_not_ready', 'uia_unavailable', 'uia_foreground_unavailable',
                                                    'uia_clipboard_unavailable', 'uia_editor_focus_unavailable',
-                                                   'uia_editor_changed', 'wechat_pointer_failed')):
+                                                   'uia_editor_changed', 'wechat_pointer_failed', 'wechat_obscured')):
                     err = outcome.reason
             except Exception as exc:                      # noqa: BLE001
                 ok = False

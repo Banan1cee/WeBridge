@@ -128,8 +128,11 @@ class StickerMixin:
                             return G.sticker_result('failed', 'an uncertain attachment draft must be cleared manually before further sends')
                         if not self.sticker_activity_allowed(canonical):
                             return G.sticker_result('failed', 'target or activity gate rejected the sticker')
-                        if not gate_open() or not desktop.foreground(hwnd):
+                        if not gate_open():
                             return G.sticker_result('cancelled', 'send gates changed before binding')
+                        if not desktop.foreground(hwnd):
+                            return dict(G.sticker_result('cancelled', 'foreground changed before binding'),
+                                        reason='uia_foreground_lost')
                         if not current_gui.use_window(hwnd) or int(current_gui.main_hwnd) != hwnd:
                             return G.sticker_result('failed', 'unable to bind the verified account window')
                         if attachment_root and attachment_validate and getattr(G, 'WEBRIGE_NATIVE_UIA', False):

@@ -68,8 +68,10 @@ def uia_probe(handle, selected, directory=''):
     if not uia_boot.is_wechat_account_window(win32gui, hwnd) or win32process.GetWindowThreadProcessId(hwnd)[1] != pid:
         return {'ok': False, 'detail': '核验期间微信窗口已变化，请重新检查。'}
     state = uia_boot.tree_state(hwnd, timeout=1.5, account_window=True, verified=True)
+    if state == 'shell':
+        return {'ok': False, 'fallback': True, 'detail': '账号已核验，微信只提供了窗口外壳。文字和文件将尝试前台核验后粘贴，请保持微信主窗口可见。'}
     if state != 'ok':
-        return {'ok': False, 'detail': '账号窗口已核验，未读到原生 UIA 会话列表或输入框。文字和文件将尝试前台画面核验，请保持微信主窗口可见。'}
+        return {'ok': False, 'detail': '未能读取微信控件，请确认微信主窗口可用后重试。'}
     return {'ok': True, 'detail': '已读到所选账号微信主窗口的原生会话列表或聊天输入框。'}
 
 
@@ -140,7 +142,10 @@ def read_wechat_elevation(bound_pid):
         return None
 
 
-def wechat_permission_check(bridge_elevated, wechat_elevated, preflight):
+def wechat_permission_check(bridge_elevated, wechat_elevated, preflight, restricted=False):
+    if restricted:
+        return {'name': '微信桥接权限', 'ok': False, 'detail':
+                '桥接处于低完整性级别，Windows 可能阻止点击和粘贴。请从正常安装目录启动 Webrige。'}
     labels = {True: '管理员权限', False: '普通权限', None: '未确认'}
     compatible = None if bridge_elevated is None or wechat_elevated is None else bridge_elevated or not wechat_elevated
     detail = f'微信：{labels[wechat_elevated]} · 桥接：{labels[bridge_elevated]}'
@@ -197,7 +202,9 @@ def snapshot(install, state, settings, health, last_seen, ready, uptime, port):
     bound_pid = health.get('wechatPid', 0) if verified else 0
     bridge_elevated = health.get('bridgeElevated') if online else bool(
         os.name == 'nt' and ctypes.windll.shell32.IsUserAnAdmin())
-    rows.append(wechat_permission_check(bridge_elevated, read_wechat_elevation(bound_pid), not online))
+    from uia_boot import low_integrity
+    restricted = health.get('bridgeLowIntegrity') if online else low_integrity()
+    rows.append(wechat_permission_check(bridge_elevated, read_wechat_elevation(bound_pid), not online, restricted))
     window = health.get('windowState') if matching else ''
     add('微信窗口', window in {'可见', '已最小化'}, window or '尚未收到所选账号的窗口状态。')
     reason = health.get('accountReason') if matching else ''
@@ -205,10 +212,12 @@ def snapshot(install, state, settings, health, last_seen, ready, uptime, port):
     add('微信账号', verified, (account + ' · ' + (reason or '窗口归属已核验')) if verified else
         (reason or ('等待核验所选账号。' if selected else '请先选择收发消息的微信账号。')))
     uia = health.get('uiaReady') if verified else None
-    rows.append({'name': 'UIA 可用', 'ok': uia, 'detail':
+    fallback = bool(verified and not uia and health.get('uiaShell'))
+    rows.append({'name': 'UIA 可用', 'ok': uia, 'fallback': fallback, 'detail':
                  '桥接能读取所选账号的窗口控件。' if uia else
                  '尚未核验所选账号的窗口，暂时无法检查。' if uia is None else
-                 '原生控件未就绪。文字和文件将尝试前台画面核验，可点「UIA 自检」重测。'})
+                 '原生控件未暴露。文字和文件将尝试前台核验后粘贴。' if fallback else
+                 '未能读取微信控件，可点「UIA 自检」重测。'})
     ffmpeg = (matching and health.get('ffmpeg')) or bool(shutil.which('ffmpeg') or
         (install / 'ffmpeg.exe').is_file() or list((install / 'python/Lib/site-packages/imageio_ffmpeg/binaries').glob('ffmpeg*.exe')))
     add('FFmpeg', ffmpeg, '转换微信媒体的组件可用。' if ffmpeg else '当前未检测到 FFmpeg，部分微信媒体转换可能受影响。')

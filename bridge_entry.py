@@ -576,7 +576,7 @@ class WebrigeBridge(BridgeRuntime):
                 result = last_result()
                 if result and result.reason in ('uia_tree_not_ready', 'uia_unavailable', 'uia_foreground_unavailable', 'uia_clipboard_unavailable',
                                                 'uia_editor_focus_unavailable', 'uia_editor_changed', 'wechat_pointer_failed',
-                                                'wechat_obscured'):
+                                                'wechat_obscured', 'wechat_draft_present', 'wechat_editor_unverified'):
                     return result
             if baseline is not None and isinstance(outcome, SendResult) and outcome.may_have_sent:
                 started = time.monotonic()

@@ -5,7 +5,7 @@
 [Setup]
 AppId={{6FC1C8AC-DD8B-445D-8F32-F75F11A322B0}
 AppName=Webrige
-AppVersion=1.1.6
+AppVersion=1.1.7
 AppPublisher=whalegirl12
 DefaultDirName={localappdata}\Programs\Webrige
 DisableDirPage=no
@@ -19,7 +19,7 @@ Compression=lzma2/fast
 SolidCompression=yes
 SetupIconFile=Webrige.ico
 UninstallDisplayIcon={app}\Webrige.exe
-OutputBaseFilename=Webrige-1.1.6-Setup-x64
+OutputBaseFilename=Webrige-1.1.7-Setup-x64
 CloseApplications=yes
 RestartApplications=no
 

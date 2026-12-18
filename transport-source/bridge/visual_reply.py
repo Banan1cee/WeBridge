@@ -106,19 +106,28 @@ def checked_click(point, ready, wait=.10):
     return True
 
 
-def editor_marks(image, box, dpi):
+def editor_pixels(image, box, dpi):
     x, y, w, h = box
     edit = image.crop((x+int(10*dpi), y+int(5*dpi), x+w-int(10*dpi), y+h-int(35*dpi)))
-    if min(edit.size) < 10:
-        return 'unknown'
-    pixels = np.asarray(edit, dtype=np.int16)
-    contrast = np.max(np.abs(pixels - np.median(pixels, axis=(0, 1))), axis=2)
-    ys, xs = np.nonzero(contrast > 25)
-    if not len(xs):
-        return 'blank'
-    if (xs.max()-xs.min()+1 <= max(2, round(2.5*dpi)) and xs.max() <= 10*dpi
+    return np.asarray(edit, dtype=np.int16)
+
+
+def origin_caret(mask, dpi):
+    ys, xs = np.nonzero(mask)
+    return bool(len(xs) and xs.max()-xs.min()+1 <= max(2, round(2.5*dpi)) and xs.max() <= 10*dpi
             and ys.min() <= 16*dpi and 10*dpi <= ys.max()-ys.min()+1 <= 24*dpi
-            and len(xs) == (xs.max()-xs.min()+1) * (ys.max()-ys.min()+1)):
+            and len(xs) == (xs.max()-xs.min()+1) * (ys.max()-ys.min()+1))
+
+
+def editor_marks(image, box, dpi):
+    pixels = editor_pixels(image, box, dpi)
+    if min(pixels.shape[:2]) < 10:
+        return 'unknown'
+    contrast = np.max(np.abs(pixels - np.median(pixels, axis=(0, 1))), axis=2)
+    marks = contrast > 25
+    if not marks.any():
+        return 'blank'
+    if origin_caret(marks, dpi):
         return 'caret'
     return 'draft' if np.count_nonzero(contrast > 65) > round(4*dpi)*round(24*dpi) else 'hint'
 
@@ -209,7 +218,8 @@ def send_visual_file(runtime, name, username, path, root, validate, gate, deskto
         log('[delivery] stage=visual_file error=' + type(exc).__name__)
     if not operation.effect_started:
         return dict(result('failed', 'file composer unavailable'), reason=operation.result.reason
-                    if operation.result.reason in ('wechat_pointer_failed', 'wechat_obscured') else 'file_composer_unavailable')
+                    if operation.result.reason in ('wechat_pointer_failed', 'wechat_obscured', 'wechat_editor_unverified',
+                                                   'wechat_draft_present') else 'file_composer_unavailable')
     if operation.result.status != 'submitted':
         log('[delivery] stage=file_paste state=uncertain reason=' + operation.result.reason)
         reason = 'file_paste_empty' if operation.result.reason == 'file_paste_empty' else 'file_paste_unverified'
@@ -308,6 +318,11 @@ def send_visual(runtime, text, name, username, operation, *, file_path=None, fil
         return False
 
     def prepare():
+        def blocked(reason='wechat_editor_unverified'):
+            operation.record('draft_dirty', reason)
+            log('[delivery] stage=editor result=blocked reason=' + reason)
+            return False
+
         if not active():
             return False
         if not exposed(hwnd, foreground, recover=True):
@@ -392,7 +407,7 @@ def send_visual(runtime, text, name, username, operation, *, file_path=None, fil
                     return False
                 state = editor_marks(sample[0], sample[1], dpi)
                 if state not in ('blank', 'caret'):
-                    return False
+                    return blocked()
                 if state != first:
                     blinking = True
                     break
@@ -404,10 +419,67 @@ def send_visual(runtime, text, name, username, operation, *, file_path=None, fil
         if (not titled(focused) or focused[1:] != frame[1:] or not active()):
             return False
         state = editor_marks(focused[0], focused[1], dpi)
-        hint = state == 'hint'
-        if state in ('unknown', 'draft') or (blinking and hint):
-            log('微信画面输入框存在内容，本次未粘贴')
-            return False
+        if state == 'unknown' or (blinking and state not in ('blank', 'caret')):
+            return blocked()
+
+        def same_editor():
+            sample = capture()
+            if titled(sample) and sample[1:] == focused[1:] and foreground():
+                return sample
+
+        # A bright placeholder can cross the old pixel-count draft threshold.
+        # Wait for transient decorations to settle. Only a blinking caret at
+        # document start after Ctrl+End can disambiguate a persistent hint.
+        verified_hint = None
+        if state == 'draft':
+            time.sleep(.12)
+            settled = same_editor()
+            if not settled or not active():
+                return blocked()
+            state = editor_marks(settled[0], settled[1], dpi)
+            if state == 'unknown':
+                return blocked()
+            if state == 'draft':
+                pixels = editor_pixels(settled[0], settled[1], dpi)
+                marks = np.max(np.abs(pixels - np.median(pixels, axis=(0,1))), axis=2) > 25
+                ys, xs = np.nonzero(marks)
+                if ys.max() > 32*dpi or ys.max()-ys.min()+1 > 24*dpi or xs.min() > 16*dpi:
+                    return blocked()
+                if not foreground():
+                    return blocked()
+                auto.SendKeys('{Ctrl}{End}', waitTime=.05)
+                baseline = same_editor()
+                if not baseline:
+                    return blocked()
+                fixed = editor_pixels(baseline[0], baseline[1], dpi)
+                deadline = time.monotonic() + CARET_WAIT
+                while time.monotonic() < deadline:
+                    time.sleep(.065)
+                    sample = same_editor()
+                    if not sample:
+                        return blocked()
+                    other = editor_pixels(sample[0], sample[1], dpi)
+                    changed = np.max(np.abs(other-fixed), axis=2) > 25
+                    if changed.any():
+                        if not origin_caret(changed, dpi):
+                            return blocked()
+                        break
+                else:
+                    return blocked()
+                verified_hint = (fixed, other)
+                log('[delivery] stage=editor evidence=caret_at_origin_after_end')
+        hint = state in ('hint', 'draft')
+
+        def still_empty():
+            before = same_editor()
+            if not before:
+                return False
+            if verified_hint is not None:
+                pixels = editor_pixels(before[0], before[1], dpi)
+                return any(np.array_equal(pixels, candidate) for candidate in verified_hint)
+            now = editor_marks(before[0], before[1], dpi)
+            return now in (('hint', 'blank', 'caret') if hint else ('blank','caret'))
+
         options = {'file_path': file_path} if file_path is not None else {}
         with reply_clipboard(text, copied_by=pid, **options) as current:
             if hint:
@@ -422,8 +494,10 @@ def send_visual(runtime, text, name, username, operation, *, file_path=None, fil
                 if not foreground():
                     return False
                 auto.SendKeys('{Ctrl}{End}', waitTime=.04)
-                if not current() or not titled(capture()):
-                    return False
+                if not current():
+                    return blocked()
+                if not still_empty():
+                    return blocked()
             if file_path is not None:
                 def file_card(frame):
                     if not titled(frame) or frame[2] != focused[2] or frame[0].size != focused[0].size:
@@ -492,10 +566,7 @@ def send_visual(runtime, text, name, username, operation, *, file_path=None, fil
                     auto.SendKeys('{Enter}', waitTime=.05)
                     return True
 
-                before = capture()
-                handled = (titled(before) and before[1:] == focused[1:]
-                        and editor_marks(before[0], before[1], dpi) in (('hint',) if hint else ('blank','caret'))
-                        and file_check() and active() and current() and foreground()
+                handled = (file_check() and active() and still_empty() and current() and foreground()
                         and operation.opaque('wechat_visual_file', paste_file))
                 if empty_after_paste:
                     operation.record('uncertain', 'file_paste_empty')
@@ -518,7 +589,9 @@ def send_visual(runtime, text, name, username, operation, *, file_path=None, fil
                     return False
                 auto.SendKeys('{Enter}', waitTime=.05)
                 return True
-            return current() and active() and operation.opaque('wechat_visual_paste', paste)
+            if not active() or not still_empty() or not current() or not foreground():
+                return blocked()
+            return operation.opaque('wechat_visual_paste', paste)
 
     set_dpi = ctypes.windll.user32.SetThreadDpiAwarenessContext
     set_dpi.restype = ctypes.c_void_p

@@ -177,7 +177,8 @@ class ReminderRunner:
                 if rich and (item.get('delivery') == 'file'
                              or outcome.reason in ('uia_tree_not_ready', 'uia_unavailable', 'uia_foreground_unavailable',
                                                    'uia_clipboard_unavailable', 'uia_editor_focus_unavailable',
-                                                   'uia_editor_changed', 'wechat_pointer_failed', 'wechat_obscured')):
+                                                   'uia_editor_changed', 'wechat_pointer_failed', 'wechat_obscured',
+                                                   'wechat_draft_present', 'wechat_editor_unverified')):
                     err = outcome.reason
             except Exception as exc:                      # noqa: BLE001
                 ok = False
@@ -202,6 +203,8 @@ class ReminderRunner:
             elif not ok:
                 if item.get('delivery') == 'file':
                     self.log('附件发送失败：', err)
+                elif item.get('delivery') in ('reply', 'file_feedback'):
+                    self.log('微信回复未发出：', safe_text(text), err)
                 else:
                     self.log("提醒发送失败（服务端会在 5 分钟后重试一次）：", safe_text(text), err)
         return sent, next_at

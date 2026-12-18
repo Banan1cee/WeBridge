@@ -221,7 +221,7 @@ class SenderMixin:
         except Exception as exc:
             G.log('微信画面发送异常：', type(exc).__name__)
             handled = operation.result.handled
-        if not operation.effect_started and operation.result.reason not in ('wechat_pointer_failed', 'wechat_obscured'):
+        if not operation.effect_started and not operation.result.terminal and operation.result.reason not in ('wechat_pointer_failed', 'wechat_obscured'):
             operation.record('not_sent', reason)
         G.log('微信画面发送阶段=%s 原因=%s' % (operation.result.status, operation.result.reason))
         return handled
@@ -390,8 +390,13 @@ class SenderMixin:
 
         editor = uia._chat_input()
         hwnd = int(self.ACCOUNT.get('hwnd') or 0)
-        if not hwnd or not is_blank(editor_value(editor)):
-            raise G.DraftDirtyError('微信输入框有草稿或不可读，本次未输入')
+        value = editor_value(editor)
+        if not hwnd or value is None:
+            operation.record('cancelled', 'uia_editor_changed')
+            return False
+        if not is_blank(value):
+            operation.record('draft_dirty', 'wechat_draft_present')
+            return False
         editor_id = editor.GetRuntimeId()
 
         def window_current():

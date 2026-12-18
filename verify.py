@@ -494,8 +494,9 @@ from PIL import Image
 sys.path.insert(0, 'bridge')
 import visual_reply as v
 from send_attempt import SendOperation
-v.CARET_WAIT=0
-for scenario in ['normal','switch','draft','focus','mismatch','covered','uncovered','lost_during_raise','covered_after_paste']:
+for scenario in ['normal','switch','draft','focus','mismatch','covered','uncovered','lost_during_raise','covered_after_paste',
+                 'bright_hint','transient','typed_draft','static','new_draft','changed_hint','selection','lost_during_probe']:
+ v.CARET_WAIT=.30 if scenario in ('bright_hint','typed_draft','static','changed_hint','selection','lost_during_probe') else 0
  runtime=Mock(ACCOUNT={'hwnd':100,'pid':101})
  runtime.db.nickname_map.return_value={'u':'Test'}
  win=Mock();win.GetForegroundWindow.return_value=100;win.ClientToScreen.return_value=(0,0)
@@ -513,17 +514,39 @@ for scenario in ['normal','switch','draft','focus','mismatch','covered','uncover
  api.SendInput.side_effect=lambda n,*_:n
  image=Image.new('RGB',(800,600),'white')
  if scenario=='draft': image.paste('black',(300,455,355,495))
+ frames=[]
+ probe=[]
+ def grab(*args,**kwargs):
+  frames.append(1)
+  im=image.copy()
+  if scenario=='transient' and len(frames)<=2 or scenario=='new_draft' and len(frames)>2:
+   im.paste('black',(300,455,355,495))
+  if scenario in ('bright_hint','typed_draft','static','changed_hint','selection','lost_during_probe'):
+   im.paste('gray',(270,454,330,468))
+   if any(c.args[0]=='{Ctrl}{End}' for c in auto.SendKeys.call_args_list):
+    probe.append(1)
+    if len(probe)>=2 and scenario!='static':
+     cx=332 if scenario=='typed_draft' else 264
+     im.paste('black',(cx,452,cx+2,470))
+    if len(probe)>2 and scenario=='changed_hint':
+     im.paste('black',(343,454,358,468))
+  return im
  def send(key,**kwargs):
+  if key=='{Ctrl}{End}' and scenario=='lost_during_probe': win.GetForegroundWindow.return_value=303
   if key=='{Ctrl}v' and scenario=='switch': runtime.ACCOUNT['pid']=222
   if key=='{Ctrl}v' and scenario=='covered_after_paste': win.GetAncestor.return_value=222
   if key=='{Ctrl}c' and scenario=='focus': win.GetForegroundWindow.return_value=303
  auto.SendKeys.side_effect=send
- current=lambda verify_copy=False:not (verify_copy and scenario=='mismatch')
+ current=lambda verify_copy=False:not (verify_copy and scenario=='mismatch' or scenario=='selection' and any(c.args[0]=='{Ctrl}c' for c in auto.SendKeys.call_args_list))
  op=SendOperation();op.reserve('visual_reply')
  with patch.object(v,'auto',auto),patch.object(v,'win32gui',win),patch.object(v.ctypes.windll,'user32',api),patch.object(v,'composer',return_value=(250,440,540,150)),patch.object(v.ImageGrab,'grab',return_value=image),patch.object(v.MomentsOCR,'recognize',return_value=[('Test',35,10,70,20)]),patch.object(v,'reply_clipboard',return_value=nullcontext(current)),patch.object(v,'log'):
+  v.ImageGrab.grab.side_effect=grab
   v.send_visual(runtime,'test','Test','u',op)
  keys=[c.args[0] for c in auto.SendKeys.call_args_list]
- assert keys.count('{Enter}')==int(scenario in ('normal','uncovered')) and not auto.RightClick.called
+ assert keys.count('{Enter}')==int(scenario in ('normal','uncovered','bright_hint','transient')) and not auto.RightClick.called,(scenario,keys,op.result.reason)
+ if scenario in ('draft','typed_draft','static','new_draft','selection','changed_hint','lost_during_probe'):
+  assert not op.effect_started and op.result.reason=='wechat_editor_unverified',(scenario,keys,op.result.reason)
+  assert '{Ctrl}v' not in keys and '{Delete}' not in keys
  assert win.SetWindowPos.call_count==int(scenario in ('covered','uncovered','lost_during_raise'))
  if scenario in ('covered','lost_during_raise'):
   assert op.result.reason=='wechat_obscured' and not keys and not api.SendInput.called
@@ -795,7 +818,7 @@ for user in ['friend','team@chatroom']:
             send_input = import_module('send_input')
             operation = import_module('send_attempt')
             text = '测试回包'
-            for result in ('match', 'mismatch', 'focus_changed', 'click_focus', 'covered', 'click_ignored'):
+            for result in ('match', 'mismatch', 'focus_changed', 'click_focus', 'covered', 'click_ignored', 'draft'):
                 with self.subTest(result=result):
                     runtime = sender.SenderMixin()
                     runtime.ACCOUNT = {'hwnd': 100}
@@ -804,7 +827,7 @@ for user in ['friend','team@chatroom']:
                     runtime._require_chat_identity = Mock()
                     editor = Mock(GetRuntimeId=Mock(return_value=[1]), GetParentControl=Mock(return_value=None))
                     wrong_editor = Mock(GetRuntimeId=Mock(return_value=[2]), GetParentControl=Mock(return_value=None))
-                    value = SimpleNamespace(Value='')
+                    value = SimpleNamespace(Value='保留草稿' if result == 'draft' else '')
                     editor.GetValuePattern.return_value = value
                     uia = Mock(_chat_input=Mock(return_value=editor))
                     needs_click = result in ('click_focus', 'covered', 'click_ignored')
@@ -832,6 +855,11 @@ for user in ['friend','team@chatroom']:
                     with patch.dict(sys.modules, {'uiautomation': auto}), patch.object(
                             send_input, 'reply_clipboard', return_value=nullcontext(lambda: True)):
                         runtime.send_verified_uia_text(uia, text, '测试群', 'test@chatroom', ['测试群'], turn)
+                    if result == 'draft':
+                        auto.SendKeys.assert_not_called()
+                        self.assertEqual(turn.result.reason, 'wechat_draft_present')
+                        self.assertEqual(value.Value, '保留草稿')
+                        continue
                     if result in ('covered', 'click_ignored'):
                         auto.SendKeys.assert_not_called()
                         self.assertEqual(turn.result.reason, 'uia_editor_focus_unavailable')
@@ -1276,6 +1304,45 @@ class Verification(unittest.TestCase):
         self.assertEqual(wechat_bubbles(text), ['主频是 3.20 GHz。', '链接 https://example.test/a?x=1&y=2', '好了！'])
         code = '运行命令：\n```powershell\nWrite-Output "OK!"\n```\n然后查看结果。'
         self.assertEqual(wechat_bubbles(code), [code])
+
+    def test_draft_block_does_not_report_uia_failure_or_stall_next_turn(self):
+        self.harness.action = lambda _: '第一句。\n\n第二句。'
+        self.incoming()
+        first = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+        self.request('/api/reminders/ack', {'id': first['id'], 'ok': False, 'error': 'wechat_editor_unverified'})
+        self.assertEqual(self.store.delivery_status(first['id']), 'failed')
+        self.assertEqual(self.request('/api/reminders/due')['items'], [])
+        self.assertTrue(any('无法确认微信输入框为空' in event.get('message', '') for _, event in self.events))
+        self.harness.action = lambda _: '新回复'
+        self.incoming(text='新一轮', msg_id='second-message')
+        second = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+        self.assertEqual(second['text'], '新回复')
+        self.request('/api/reminders/ack', {'id': second['id'], 'ok': True})
+        self.assertEqual(self.store.delivery_status(second['id']), 'sent')
+
+    def test_queue_reports_wait_for_a_protected_tool_without_interrupting_it(self):
+        started, release = threading.Event(), threading.Event()
+        def wait_for_tool(text, control):
+            if text == '工具任务':
+                control.protect()
+                started.set()
+                release.wait(5)
+        self.harness.before_answer = wait_for_tool
+        self.harness.action = lambda _: self.harness.turns[-1][0] + '完成'
+        self.incoming(text='工具任务')
+        try:
+            self.assertTrue(started.wait(4))
+            self.incoming(text='下一条', msg_id='second-message')
+            self.assertTrue(any(event.get('status') == 'queued_behind_tool' for _, event in self.events))
+            self.assertFalse(self.service.turn_control.cancelled.is_set())
+        finally:
+            release.set()
+        first = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+        self.assertEqual(first['text'], '工具任务完成')
+        self.request('/api/reminders/ack', {'id': first['id'], 'ok': True})
+        second = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+        self.assertEqual(second['text'], '下一条完成')
+        self.request('/api/reminders/ack', {'id': second['id'], 'ok': True})
 
     def test_followup_interrupts_unfinished_reply_and_resubmits_both_messages(self):
         started = threading.Event()

@@ -94,6 +94,14 @@ class HarnessDiscovery(unittest.TestCase):
         self.assertEqual(desktop_launcher(self.community),
                          [str(self.community), '--expose-internals', str(self.community_cli)])
 
+    def test_unpacked_dsh_uses_node_for_the_nested_sandbox_runner(self):
+        from acp_client import harness_command
+        runtime = self.root / 'node.exe'
+        self.assertEqual(harness_command(self.community, runtime), desktop_launcher(self.community))
+        runtime.touch()
+        self.assertEqual(harness_command(self.community, runtime),
+                         [str(runtime), '--expose-internals', str(self.community_cli)])
+
     def test_community_shortcut_requires_both_runtime_files(self):
         broken = self.root / 'Incomplete install' / 'DSH Desktop.exe'
         broken.parent.mkdir()
@@ -1746,6 +1754,89 @@ with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
         db.rows.append(dict(exact, sort_seq=103))
         self.assertEqual(confirm()['status'], 'unconfirmed')
 
+    def configure_owner_files(self, engine='deepseek'):
+        options = json.loads(self.settings.read_text(encoding='utf-8'))
+        options.update(workspace=str(self.directory), engine=engine, replyDelayMs=0,
+                       approvalContact={'id': 'private-1', 'account': self.account})
+        self.settings.write_text(json.dumps(options, ensure_ascii=False), encoding='utf-8')
+
+    def consume_delivery(self, kind):
+        job = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+        self.assertEqual(job['delivery'], kind, job.get('text'))
+        self.assertEqual(job['wxid'], 'private-1')
+        self.request('/api/reminders/ack', {'id': job['id'], 'ok': True})
+        return job['text']
+
+    def test_owner_can_select_by_short_name_then_export_pdf_and_word(self):
+        from document_ops import operate
+        self.configure_owner_files()
+        (self.directory / '发言稿_双人对照.md').write_text('# 标题\n中文测试 < &', encoding='utf-8')
+        self.incoming(text='给我随便发个文件')
+        self.assertIn('名字', self.consume_delivery('reply'))
+        self.incoming(text='那就「发言稿_双人对照.md」。', msg_id='select')
+        self.assertEqual(Path(self.consume_delivery('file')).suffix, '.md')
+        self.consume_delivery('reply')
+        self.incoming(text='你把这个文件就改成PDF然后给我发过来', msg_id='export')
+        pdf = Path(self.consume_delivery('file'))
+        self.assertTrue(pdf.read_bytes().startswith(b'%PDF-'))
+        self.assertIn('中文测试', operate(pdf, {'operation':'read'}, self.directory)['message'])
+        self.consume_delivery('reply')
+        self.incoming(text='再发一遍', msg_id='repeat_pdf')
+        self.assertEqual(Path(self.consume_delivery('file')).read_bytes(), pdf.read_bytes())
+        self.consume_delivery('reply')
+        self.incoming(text='那你试试word', msg_id='retry')
+        word = Path(self.consume_delivery('file'))
+        self.assertIn('中文测试 < &', operate(word, {'operation':'read'}, self.directory)['message'])
+        self.consume_delivery('reply')
+        self.assertFalse(self.harness.turns)
+
+    def test_numbered_selection_is_private_and_one_shot(self):
+        from file_requests import FileMemory, matches
+        self.configure_owner_files('doubao')
+        for name in ['演讲稿_双人.md', '演讲稿_单人.md', '.演讲稿.md', 'secret演讲稿.md']:
+            (self.directory / name).write_text('test', encoding='utf-8')
+        self.assertEqual(len(matches(self.directory, '把演讲稿发来')), 2)
+        self.incoming(text='把演讲稿发我')
+        message = self.consume_delivery('reply')
+        self.assertIn('编号', message)
+        self.incoming(text='第二个', msg_id='second')
+        selected = Path(self.consume_delivery('file'))
+        self.assertIn('2. ' + selected.name, message)
+        self.consume_delivery('reply')
+        self.incoming(text='第二个', msg_id='repeat')
+        self.assertIn('收到', self.consume_delivery('reply'))
+        memory = FileMemory()
+        memory.key = 'owner'
+        memory.pending = (100, ('演讲稿_单人.md',))
+        self.assertFalse(memory.plan('other', self.directory, '1', False, now=90).send)
+        memory.pending = (100, ('演讲稿_单人.md',))
+        self.assertFalse(memory.plan('other', self.directory, '1', False, now=110).send)
+        self.assertFalse(memory.plan('other', self.directory, '不要把演讲稿发给我', False).send)
+        memory.pending = (120, ())
+        selected = memory.plan('other', self.directory, '双人', False, now=115)
+        self.assertEqual(selected.source.name, '演讲稿_双人.md')
+        memory.last = (130, selected.source, selected.source)
+        named = memory.plan('other', self.directory, '把这个单人发给我', False, now=120)
+        self.assertEqual(named.source.name, '演讲稿_单人.md')
+
+    def test_invalid_word_and_pdf_do_not_enter_wechat(self):
+        self.configure_owner_files()
+        for suffix in ('.pdf', '.docx'):
+            path = self.directory / ('数据核对稿' + suffix)
+            path.write_text('<!DOCTYPE html><html>Wrong format</html>', encoding='utf-8')
+            self.harness.action = lambda _: self.service.tool_action({'name': 'send_file', 'arguments': {'path': path.name}})['message']
+            self.incoming(text='把' + path.name + '发给我', msg_id=suffix)
+            self.assertIn('扩展名', self.consume_delivery('reply'))
+
+    def test_process_count_needs_no_shell_and_is_owner_only(self):
+        self.configure_owner_files()
+        with patch('psutil.pids', return_value=[1,2,3]):
+            self.incoming(text='我电脑现在有几个进程')
+            self.assertIn('3 个进程', self.consume_delivery('reply'))
+        self.assertFalse(self.harness.turns)
+        self.incoming(chat_id='group@chatroom', at_me=True, text='我电脑现在有几个进程', msg_id='group')
+        self.until(lambda: self.harness.turns)
+
     def test_bound_owner_can_send_explicit_workspace_file_without_mcp_approval(self):
         from unittest.mock import patch
         from wechat_tools import handle
@@ -2154,6 +2245,41 @@ with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
         with patch('desktop_client.time.sleep'):
             self.assertEqual(runtime.open_new('current', task=False), 'new')
         runtime.invoke.assert_called_once_with(action)
+
+    def test_doubao_disabled_nested_entry_requires_verified_foreground_hit(self):
+        from unittest.mock import Mock, patch
+        from desktop_client import WindowsApp, AcpError
+
+        panel = WindowsApp.__new__(WindowsApp)
+        panel.label = '豆包'
+        sidebar = Mock(AutomationId='flow_chat_sidebar', ClassName='')
+        wrapper = Mock(ClassName='empty:hidden relative', GetParentControl=Mock(return_value=sidebar))
+        action = Mock(Name='新对话 Ctrl Shift K', ClassName='group/sidebar_nav_item',
+                      ControlTypeName='ButtonControl', IsEnabled=False, IsOffscreen=False,
+                      GetParentControl=Mock(return_value=wrapper), GetRuntimeId=Mock(return_value=[12]))
+        action.BoundingRectangle = Mock(left=10, right=50, top=30, bottom=80,
+                                        width=Mock(return_value=40), height=Mock(return_value=50))
+        editor = Mock()
+        panel.uia = Mock()
+        panel.uia.ControlFromPoint.return_value = Mock(GetParentControl=Mock(return_value=action))
+        panel.controls = Mock(return_value=[action])
+        panel.composer = Mock(return_value=(editor, None))
+        panel.check_empty_draft = panel.focus = Mock()
+        panel.editor_text = Mock(return_value='')
+        panel.focused = panel.empty_home = Mock(return_value=True)
+        panel.document = Mock(side_effect=['old', 'old', 'home'])
+        panel.session_target = lambda doc: 'old-id' if doc == 'old' else None
+        with patch('desktop_client.time.sleep'):
+            self.assertEqual(panel.open_new('old', task=False), 'home')
+        panel.uia.Click.assert_called_once_with(30, 55, waitTime=0.12)
+        panel.uia.ControlFromPoint.return_value = None
+        with self.assertRaises(AcpError):
+            panel.click_sidebar_entry(action, editor)
+        panel.uia.Click.assert_called_once()
+        self.assertIsNone(panel.doubao_new_shortcut([action, action], False))
+        self.assertIsNone(panel.doubao_new_shortcut([action], True))
+        wrapper.ClassName = 'group/conversation-item'
+        self.assertIsNone(panel.doubao_new_shortcut([action], False))
 
     def test_desktop_reads_full_offscreen_draft_and_verifies_workbuddy_body(self):
         from unittest.mock import Mock

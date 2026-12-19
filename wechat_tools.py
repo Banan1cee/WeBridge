@@ -20,12 +20,13 @@ TOOLS = [
     {'name': 'computer_info', 'description': '读取 Webrige 所在这台 Windows 电脑的实际 CPU 型号。只在用户询问 CPU 或处理器型号时调用。',
      'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False}},
     definition('ocr', '用本机 Windows OCR 识别本轮微信图片上的文字。', 'path', '本轮微信图片附件的路径'),
-    definition('send_file', '在用户明确要求时向当前微信会话发回成果或本轮收到的原附件。', 'path', '本轮输出文件或原附件的路径'),
+    definition('send_file', '按当前聊天的请求发送已选文件或成果，已要求回传时无需再确认。只发送最终文件，禁止发送测试文件。', 'path', '本轮输出文件或原附件的路径'),
     definition('publish_moment', '按已绑定本人账号的明确指令发表一条微信朋友圈文字。', 'text', '8 至 120 个字的朋友圈正文'),
-    {'name': 'document', 'description': '读取本轮 DOCX、PDF 或 PPTX，扫描 PDF 自动用本机 OCR。可另存修改副本，DOCX 润色用 replace_text 一次提交多处 edits。用户要求回传时再用 send_file 发送返回路径。',
+    {'name': 'document', 'description': '读取或编辑本轮 DOCX、PDF、PPTX，扫描 PDF 自动 OCR。用 export_pdf 或 export_docx 从 MD、TXT、DOCX 或 text 正文生成真正的文档。用 send_file 回传返回的路径。',
      'inputSchema': {'type': 'object', 'properties': {
          'path': {'type': 'string', 'description': '当前微信附件的文件路径'},
-         'operation': {'type': 'string', 'enum': ['read', 'replace_text', 'keep_pages', 'fill_fields']},
+         'operation': {'type': 'string', 'enum': ['read', 'replace_text', 'keep_pages', 'fill_fields', 'export_pdf', 'export_docx']},
+         'text': {'type': 'string', 'description': '导出时可直接传入新正文，path 填成果名称。最多 50000 字。'},
          'pages': {'type': 'array', 'items': {'type': 'integer'}, 'description': '从 1 开始的页码，扫描页每次最多 5 页。DOCX 按每 4000 字一段，每次最多 2 段。'},
          'find': {'type': 'string', 'description': 'DOCX 或 PPTX 段内唯一原文'},
          'replace': {'type': 'string', 'description': '替换值，可为空字符串'},
@@ -54,7 +55,7 @@ def scope_tools(scope):
 
 def handle(method, params, environment=None):
     if method == 'initialize':
-        return {'protocolVersion': '2024-11-05', 'serverInfo': {'name': 'webrige-wechat', 'version': '1.1.8'},
+        return {'protocolVersion': '2024-11-05', 'serverInfo': {'name': 'webrige-wechat', 'version': '1.1.9'},
                 'capabilities': {'tools': {}}}
     if method == 'ping':
         return {}

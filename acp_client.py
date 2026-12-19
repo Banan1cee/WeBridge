@@ -379,6 +379,16 @@ class AcpClient:
             self.child.stderr.close()
 
 
+def harness_command(executable, runtime):
+    argv = desktop_launcher(executable)
+    # The unpacked Desktop CLI clears ELECTRON_RUN_AS_NODE. The DSH Windows
+    # sandbox runner then uses process.execPath to launch a second JS process.
+    # Give it a real Node executable. The older ASAR CLI requires Electron.
+    if Path(executable).name.casefold() == 'dsh desktop.exe' and runtime.is_file():
+        argv[0] = str(runtime)
+    return argv
+
+
 class Harness:
     def __init__(self, state, stopping, on_event, permissions, home=None, provider='deepseek-account', tools=None):
         self.state = state
@@ -442,9 +452,12 @@ class Harness:
         patch.write_text(json.dumps(rows, ensure_ascii=False), encoding='utf-8')
         env = {key: value for key, value in os.environ.items() if not key.upper().startswith(
                ('DSH_', 'ELECTRON_', 'NODE_OPTIONS', 'NODE_PATH', 'WEBRIGE_DEEPSEEK'))}
-        env.update(DSH_HOME=str(self.home), ELECTRON_RUN_AS_NODE='1', DSH_PERMISSION_MODE=mode)
+        env.update(DSH_HOME=str(self.home), DSH_PERMISSION_MODE=mode)
         profile = 'webrige' if scope == 'owner' else 'webrige-restricted'
-        argv = desktop_launcher(executable) + ['--profile', profile]
+        runtime = Path(__file__).resolve().parent / 'persona-runtime' / 'node.exe'
+        argv = harness_command(executable, runtime) + ['--profile', profile]
+        if Path(argv[0]) != runtime:
+            env['ELECTRON_RUN_AS_NODE'] = '1'
         if not (self.home / 'profiles' / profile / 'package.json').is_file():
             argv.extend(['--from-default-profile', 'acp'])
         argv.extend(['--patch', str(patch)])

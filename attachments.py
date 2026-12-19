@@ -8,6 +8,7 @@ import secrets
 import shutil
 import stat
 import re
+from zipfile import BadZipFile, ZipFile
 
 MAX_BYTES = 64 * 1024 * 1024
 IMAGE_MIME = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
@@ -27,6 +28,29 @@ def bounded_file(path, root):
     if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_BYTES or ':' in item.name:
         raise ValueError('附件必须是 64 MiB 以内的普通文件。')
     return item, info
+
+
+def validate_document(path):
+    """Reject mislabeled text/HTML before it reaches the WeChat outbox."""
+    suffix = path.suffix.casefold()
+    if suffix == '.pdf':
+        with path.open('rb') as stream:
+            header = stream.read(8)
+            stream.seek(max(0, path.stat().st_size - 4096))
+            tail = stream.read(4096)
+        if not header.startswith(b'%PDF-') or b'%%EOF' not in tail or b'startxref' not in tail:
+            raise ValueError('PDF')
+    if suffix == '.docx':
+        try:
+            with ZipFile(path) as archive:
+                item = archive.getinfo('word/document.xml')
+                if not 0 < item.file_size <= 16000000:
+                    raise ValueError('DOCX')
+                with archive.open(item) as body:
+                    if b'document' not in body.read(4096):
+                        raise ValueError('DOCX')
+        except (BadZipFile, KeyError, RuntimeError) as exc:
+            raise ValueError('DOCX') from exc
 
 
 def fingerprint(path, root):

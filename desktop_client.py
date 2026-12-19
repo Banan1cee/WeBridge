@@ -553,9 +553,10 @@ class WindowsApp:
         old_identity = editor.GetRuntimeId()
         self.check_empty_draft(editor, owns_draft)
         pattern = NEW_TASK if task else NEW_CHAT
-        buttons = self.find(doc, lambda control: control.ControlTypeName == 'ButtonControl' and control.IsEnabled
+        candidates = self.find(doc, lambda control: control.ControlTypeName == 'ButtonControl'
                             and pattern.match(control.Name or '')
                             and 'group/conversation-item' not in control.ClassName.split())
+        buttons = [control for control in candidates if control.IsEnabled]
         if len(buttons) > 1:
             buttons = [control for control in buttons if self.is_new_entry(control)]
         if len(buttons) > 1:
@@ -563,15 +564,35 @@ class WindowsApp:
             shortcut = [control for control in buttons if 'ctrl' in (control.Name or '').lower()]
             if len(shortcut) == 1:
                 buttons = shortcut
-        if len(buttons) != 1:
+        used_sidebar = False
+        if len(buttons) == 1:
+            self.invoke(buttons[0])
+        elif not buttons and self.label == '豆包' and self.doubao_new_shortcut(candidates, task):
+            # Chromium exposes an entire navigation group as disabled. Only
+            # use a foreground click when UIA hit testing proves this button.
+            old_target = self.session_target(doc)
+            self.focus(editor)
+            entry = self.doubao_new_shortcut(candidates, task)
+            if (not entry or self.editor_text(editor) or self.session_target(self.document()) != old_target
+                    or not self.focused(editor)):
+                raise AcpError('豆包当前会话或输入框已变化，未切换。')
+            self.click_sidebar_entry(entry, editor)
+            self._document_cache = None
+            used_sidebar = True
+        else:
             raise AcpError(f'{self.label}没有可核验的' + ('新任务入口。' if task else '新对话入口。'))
-        self.invoke(buttons[0])
         self._composer_cache = None
-        for _ in range(5):
+        for _ in range(12):
             time.sleep(0.2)
             try:
                 doc = self.document()
                 editor, _ = self.composer(doc)
+                if used_sidebar:
+                    target = self.session_target(doc)
+                    if target and target == old_target:
+                        continue
+                    if not target and not self.empty_home(doc):
+                        continue
                 if not self.editor_text(editor) and (editor.GetRuntimeId() != old_identity or self.empty_home(doc)):
                     return doc
             except (AcpError, COMError):
@@ -579,9 +600,44 @@ class WindowsApp:
         raise AcpError(f'{self.label}没有打开空白会话。')
 
     def is_new_entry(self, control):
-        parent = control.GetParentControl()
-        return (parent is not None and parent.AutomationId == 'flow_chat_sidebar'
-                and 'group/sidebar_nav_item' in control.ClassName.split())
+        if 'group/sidebar_nav_item' not in control.ClassName.split():
+            return False
+        for _ in range(12):
+            control = control.GetParentControl()
+            if control is None or 'group/conversation-item' in control.ClassName.split():
+                return False
+            if control.AutomationId == 'flow_chat_sidebar':
+                return True
+        return False
+
+    def doubao_new_shortcut(self, candidates, task):
+        expected = 'ctrln' if task else 'ctrlshiftk'
+        pattern = NEW_TASK if task else NEW_CHAT
+        def matches(button):
+            name = button.Name or ''
+            keys = re.search(r'ctrl.*$', name, re.I)
+            return (keys and re.sub(r'[\s+]', '', keys[0]).casefold() == expected
+                    and pattern.fullmatch(name) and not button.IsOffscreen
+                    and self.is_new_entry(button))
+        entries = [item for item in candidates if matches(item)]
+        return entries[0] if len(entries) == 1 else None
+
+    def click_sidebar_entry(self, button, editor):
+        rect = button.BoundingRectangle
+        x, y = (rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2
+        identity = button.GetRuntimeId()
+        hit = self.uia.ControlFromPoint(x, y)
+        for _ in range(5):
+            if hit is None:
+                break
+            if identity and hit.GetRuntimeId() == identity:
+                if (rect.width() > 0 and rect.height() > 0 and not button.IsOffscreen
+                        and not self.editor_text(editor) and self.focused(editor)):
+                    self.uia.Click(x, y, waitTime=0.12)
+                    return
+                break
+            hit = hit.GetParentControl()
+        raise AcpError('豆包新建入口被遮挡或焦点变化，本轮未输入。')
 
     def doubao_sidebar(self, doc, include_offscreen=False):
         sidebars = self.find(doc, lambda item: item.AutomationId == 'flow_chat_sidebar', depth=24,

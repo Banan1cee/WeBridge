@@ -228,10 +228,17 @@ async def scan_pages(source, indexes, results):
         stream.close()
 
 
+def load_pdf_library():
+    for folder in ('libraries', 'vendor'):
+        wheel = Path(__file__).with_name(folder) / 'pypdf-7.2.0-py3-none-any.whl'
+        if wheel.is_file():
+            if str(wheel) not in sys.path:
+                sys.path.insert(0, str(wheel))
+            break
+
+
 def pdf(source, args, output):
-    wheel = Path(__file__).with_name('libraries') / 'pypdf-7.2.0-py3-none-any.whl'
-    if wheel.is_file() and str(wheel) not in sys.path:
-        sys.path.insert(0, str(wheel))
+    load_pdf_library()
     from pypdf import PdfReader, PdfWriter
 
     with source.open('rb') as stream:
@@ -268,8 +275,133 @@ def pdf(source, args, output):
     return '已修改 PDF，原附件已保留。'
 
 
+def export_text(source, arguments):
+    if 'text' in arguments:
+        text = arguments['text']
+    elif source.suffix.lower() in ('.txt', '.md'):
+        if source.stat().st_size > 500000:
+            raise ValueError('文本文件过大。')
+        text = source.read_text('utf-8-sig')
+    elif source.suffix.lower() == '.docx':
+        with ZipFile(source) as archive:
+            if archive.getinfo('word/document.xml').file_size > 4000000:
+                raise ValueError('Word 正文过大。')
+            xml = archive.read('word/document.xml').decode('utf-8-sig')
+        if re.search(r'<!\s*(DOCTYPE|ENTITY)', xml, re.I):
+            raise ValueError('不支持含实体声明的 Word 文档。')
+        root = ET.fromstring(xml)
+        text = '\n'.join(''.join(n.text or '' for n in p.findall('.//{*}t')) for p in root.findall('.//{*}p'))
+    else:
+        raise ValueError('正文导出支持 Markdown、TXT、DOCX。')
+    if not isinstance(text, str) or not text.strip() or len(text) > 50000:
+        raise ValueError('导出需要 1 至 50000 字的正文。')
+    return re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', '', text).expandtabs(4).splitlines()
+
+
+def export_word(lines, output):
+    from xml.sax.saxutils import escape
+    paragraphs = []
+    for line in lines:
+        heading = re.match(r'^#{1,6}\s+', line)
+        value = escape(line[heading.end():] if heading else line)
+        style = '<w:b/><w:sz w:val="32"/>' if heading else '<w:sz w:val="23"/>'
+        paragraphs.append('<w:p><w:pPr><w:spacing w:after="120" w:line="360"/></w:pPr>'
+                          '<w:r><w:rPr><w:rFonts w:eastAsia="微软雅黑"/>' + style +
+                          '</w:rPr><w:t xml:space="preserve">' + value + '</w:t></w:r></w:p>')
+    with ZipFile(output, 'w', compression=ZIP_DEFLATED) as z:
+        z.writestr('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                   '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                   '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+        z.writestr('_rels/.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                   '<Relationship Id="rId1" Type="' + R + '/officeDocument" Target="word/document.xml"/></Relationships>')
+        z.writestr('word/document.xml', '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                   '<w:body>' + ''.join(paragraphs) + '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:body></w:document>')
+
+
+def export_pdf(lines, output):
+    """Rasterize with local Chinese fonts and retain searchable Unicode text."""
+    from PIL import Image, ImageDraw, ImageFont
+    import os
+    load_pdf_library()
+    from pypdf import PdfWriter
+    from pypdf.generic import DictionaryObject, NameObject as Name, DecodedStreamObject, ArrayObject, NumberObject, TextStringObject
+    fonts = Path(os.environ['WINDIR']) / 'Fonts'
+    regular = ImageFont.truetype(str(fonts / 'msyh.ttc'), 23)
+    bold = ImageFont.truetype(str(fonts / 'msyhbd.ttc'), 30)
+    writer = PdfWriter()
+    cid = DictionaryObject({Name('/Type'): Name('/Font'), Name('/Subtype'): Name('/CIDFontType0'),
+                            Name('/BaseFont'): Name('/STSong-Light')})
+    cid[Name('/CIDSystemInfo')] = DictionaryObject({Name('/Registry'): TextStringObject('Adobe'),
+        Name('/Ordering'): TextStringObject('GB1'), Name('/Supplement'): NumberObject(4)})
+    font = writer._add_object(DictionaryObject({Name('/Type'): Name('/Font'), Name('/Subtype'): Name('/Type0'),
+        Name('/BaseFont'): Name('/STSong-Light'), Name('/Encoding'): Name('/UniGB-UCS2-H'),
+        Name('/DescendantFonts'): ArrayObject([writer._add_object(cid)])}))
+
+    def finish(page_lines):
+        if len(writer.pages) >= 50:
+            raise ValueError('排版超过 50 页，请分段导出。')
+        bitmap = Image.new('L', (1190, 1684), 255)
+        draw = ImageDraw.Draw(bitmap)
+        content = ['q 595 0 0 842 0 0 cm /PageImage Do Q', 'BT 3 Tr']
+        for y, line, face in page_lines:
+            draw.text((92, y), line, font=face, fill=25)
+            encoded = line.encode('utf-16-be').hex()
+            content.append(f'/F1 {face.size / 2} Tf 1 0 0 1 46 {842-(y+face.size)/2} Tm <{encoded}> Tj')
+        draw.text((560, 1605), str(len(writer.pages)+1), font=regular, fill=110)
+        image = DecodedStreamObject()
+        image.set_data(bitmap.tobytes())
+        image.update({Name('/Type'): Name('/XObject'), Name('/Subtype'): Name('/Image'),
+                      Name('/Width'): NumberObject(bitmap.width), Name('/Height'): NumberObject(bitmap.height),
+                      Name('/ColorSpace'): Name('/DeviceGray'), Name('/BitsPerComponent'): NumberObject(8)})
+        page = writer.add_blank_page(595, 842)
+        page[Name('/Resources')] = DictionaryObject({
+            Name('/XObject'): DictionaryObject({Name('/PageImage'): writer._add_object(image.flate_encode())}),
+            Name('/Font'): DictionaryObject({Name('/F1'): font})})
+        stream = DecodedStreamObject()
+        stream.set_data(('\n'.join(content) + '\nET').encode('ascii'))
+        page[Name('/Contents')] = writer._add_object(stream)
+
+    page_lines, y = [], 86
+    for line in lines:
+        face = bold if re.match(r'^#{1,6}\s+', line) else regular
+        line = re.sub(r'^#{1,6}\s+', '', line)
+        if not line:
+            y += 14
+        while line:
+            if y > 1530:
+                if page_lines:
+                    finish(page_lines)
+                page_lines, y = [], 86
+            n = min(len(line), 95)
+            while n > 1 and face.getlength(line[:n]) > 1000:
+                n = max(1, int(n * 990 / face.getlength(line[:n])))
+            page_lines.append((y, line[:n], face))
+            y += 50 if face == bold else 38
+            line = line[n:]
+        y += 7
+    if page_lines:
+        finish(page_lines)
+    if not writer.pages:
+        raise ValueError('未找到正文。')
+    writer.write(str(output))
+
+
 def operate(source, arguments, directory):
     source = Path(source)
+    if arguments.get('operation') in ('export_pdf', 'export_docx'):
+        extension = arguments['operation'].split('_')[1]
+        destination = Path(directory) / (source.stem[:96] + '-正文版.' + extension)
+        if destination.exists():
+            raise ValueError('本轮已有同名成果。')
+        lines = export_text(source, arguments)
+        with tempfile.NamedTemporaryFile(dir=directory, delete=False) as handle:
+            pending = Path(handle.name)
+        try:
+            (export_word if extension == 'docx' else export_pdf)(lines, pending)
+            pending.rename(destination)
+        finally:
+            pending.unlink(missing_ok=True)
+        return {'message': '已按正文重新排版，未保留原图和复杂版式。', 'path': str(destination)}
     handler = {'.pdf': pdf, '.pptx': presentation, '.docx': word}.get(source.suffix.lower())
     if not handler:
         raise ValueError('文档工具目前支持 DOCX、PDF 和 PPTX。')

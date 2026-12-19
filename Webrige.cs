@@ -19,7 +19,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Webrige")]
 [assembly: System.Reflection.AssemblyProduct("Webrige")]
-[assembly: System.Reflection.AssemblyVersion("1.1.8.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.9.0")]
 
 internal static class Program
 {

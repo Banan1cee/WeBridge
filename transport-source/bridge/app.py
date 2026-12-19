@@ -85,6 +85,9 @@ class BridgeRuntime(AccountMixin, WindowMixin, SenderMixin, StickerMixin, VoiceM
             self.MediaDownloader = MediaDownloader
             self.WeChatDB = WeChatDB
             self.WeChatGUI = WeChatGUI
+            if getattr(G, 'WEBRIGE_NATIVE_UIA', False):
+                from native_gui import NativeWeChatGUI
+                self.WeChatGUI = NativeWeChatGUI
             # 第三方库默认把每条发送正文写进 wechatauto_logs/app_*.log。
             # 那是完整聊天内容，不能跟着诊断包扩散；关掉它的文件日志，
             # 需要排查时由桥接自己的脱敏日志给出结构证据。

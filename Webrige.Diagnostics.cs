@@ -140,7 +140,7 @@ internal sealed partial class WorkspaceWindow
             var item = new DockPanel { Margin = new Thickness(0, 0, 0, 7) };
             DockPanel.SetDock(mark, Dock.Left);
             item.Children.Add(mark);
-            item.Children.Add(Column(Label(fallback ? "原生 UIA 未就绪 · 前台粘贴" : Text(row, "name"), 13, true), Label(Text(row, "detail"), 12, false, "#52686B")));
+            item.Children.Add(Column(Label(fallback ? "原生 UIA 未就绪 · 等待聊天控件" : Text(row, "name"), 13, true), Label(Text(row, "detail"), 12, false, "#52686B")));
             diagnosticCheckList.Children.Add(item);
         }
         diagnosticPathList.Children.Clear();

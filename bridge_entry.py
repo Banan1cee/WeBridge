@@ -32,8 +32,6 @@ import moments
 from pat import looks_like_pat, parse_pat, targets_self
 
 bridge.WEBRIGE_UIA_ONLY = True
-bridge.WEBRIGE_FOREGROUND_REPLY = True
-bridge.WEBRIGE_VISUAL_REPLY = True
 bridge.WEBRIGE_NATIVE_UIA = True
 bridge.WEBRIGE_REQUIRE_WINDOW_OWNERSHIP = True
 
@@ -79,6 +77,7 @@ class WebrigeBridge(BridgeRuntime):
             expired = db.execute('DELETE FROM inbox WHERE created < ?', (time.time() - 86400,)).rowcount
             if expired:
                 print(f'WEBRIGE: 已过期的未接收消息 {expired} 条，未自动重放。', flush=True)
+        self.uia_activity = threading.Event()
         self.retry_wake = threading.Event()
         self.post_lock = threading.Lock()
         threading.Thread(target=self.retry_pending, daemon=True, name='wechat-inbox').start()
@@ -258,6 +257,10 @@ class WebrigeBridge(BridgeRuntime):
             created = float(msg.get('create_time') or 0)
         except (TypeError, ValueError):
             return
+        # A real chat update can expose the native controls after startup.
+        # Signal the heartbeat without doing COM work on the listener thread.
+        if chat and created >= int(bridge.START_TS) and msg.get('local_id'):
+            self.uia_activity.set()
         if (not chat or not sender or sender == self.me or not msg.get('local_id') or
                 not created or created < int(bridge.START_TS) or time.time() - created > bridge.STALE_AFTER):
             return
@@ -562,16 +565,6 @@ class WebrigeBridge(BridgeRuntime):
                     TEXT_WINDOW.reset(token)
                     bridge.log('[delivery] stage=text elapsed_ms=%d' % ((time.monotonic() - started) * 1000))
             outcome = submit()
-            if outcome is False:
-                first = last_result()
-                if (first and first.status == 'not_sent' and not first.may_have_sent
-                        and first.reason in ('uia_tree_not_ready', 'uia_unavailable', 'uia_foreground_unavailable',
-                                             'uia_editor_focus_unavailable', 'uia_clipboard_unavailable')
-                        and self.media_allowed(identifier)):
-                    print('WEBRIGE: 尚未输入，重新定位前台会话一次。原因 ' + first.reason, flush=True)
-                    time.sleep(0.15)
-                    if self.db is db and self.display_name(target) == name and self.media_allowed(identifier):
-                        outcome = submit()
             if outcome is False:
                 result = last_result()
                 if result and result.reason in ('uia_tree_not_ready', 'uia_unavailable', 'uia_foreground_unavailable', 'uia_clipboard_unavailable',

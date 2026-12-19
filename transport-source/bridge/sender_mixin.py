@@ -35,6 +35,9 @@ def native_send_driver(uia):
         return original(window)
 
     driver._chat_input = chat_input
+    def no_context_menu():
+        raise RuntimeError('context menu disabled for foreground delivery')
+    driver._right_click = no_context_menu
     return driver
 
 
@@ -210,86 +213,6 @@ class SenderMixin:
             G.log('后台通道：%s 不在会话列表里，改用会搜索的通道' % G.safe_name(chat_display_name))
         return False
 
-    def try_visual_reply(self, text, name, username, operation, reason):
-        if not getattr(G, 'WEBRIGE_VISUAL_REPLY', False):
-            return False
-        if not operation.reserve('visual_reply'):
-            return operation.result.handled
-        from visual_reply import send_visual
-        try:
-            handled = send_visual(self, text, name, username, operation)
-        except Exception as exc:
-            G.log('微信画面发送异常：', type(exc).__name__)
-            handled = operation.result.handled
-        if not operation.effect_started and not operation.result.terminal and operation.result.reason not in ('wechat_pointer_failed', 'wechat_obscured'):
-            operation.record('not_sent', reason)
-        G.log('微信画面发送阶段=%s 原因=%s' % (operation.result.status, operation.result.reason))
-        return handled
-
-    def foreground_reply(self, text, name, username, operation):
-        """Prepare the verified foreground window before attempting a single send."""
-        import uiautomation as auto
-        from uiautomation.uiautomation import _AutomationClient
-        from wechatauto.uia_driver import CHAT_INPUT_AID, WeChatUIA
-        from send_attempt import bind_runtime_identity
-
-        hwnd = self.ACCOUNT.get('hwnd')
-        if not hwnd or not operation.reserve('uia') or not bind_runtime_identity(operation, self, username):
-            return False
-        aliases = self.aliases_for(username, name) if username else [name]
-        failure = 'foreground_chat_unavailable'
-        try:
-            # Keep the UIA driver on the delivery thread and refresh the root
-            # and editor on every attempt. Never reuse an old conversation.
-            import threading
-            binding = (threading.get_ident(), hwnd, self.ACCOUNT.get('pid'))
-            cached = getattr(self, '_foreground_driver', None)
-            if not isinstance(cached, tuple) or cached[0] != binding:
-                client = _AutomationClient.instance().IUIAutomation
-                condition = client.CreatePropertyCondition(auto.PropertyId.AutomationIdProperty, CHAT_INPUT_AID)
-                driver = WeChatUIA(hwnd=hwnd)
-                def no_context_menu():
-                    raise RuntimeError('context menu disabled for ordinary text')
-                driver._right_click = no_context_menu
-                self._foreground_driver = (binding, driver, condition)
-            else:
-                _, driver, condition = cached
-            root = auto.ControlFromHandle(hwnd)
-            driver._win = root
-            def composer(win=None):
-                element = (win or root).Element.FindFirst(4, condition)
-                editor = auto.Control.CreateControlFromElement(element) if element else None
-                return editor if editor is not None and editor.ControlType == auto.ControlType.EditControl else None
-
-            driver._chat_input = composer
-            editor_ready = composer() is not None
-            can_open = editor_ready
-            if not editor_ready and getattr(G, 'WEBRIGE_NATIVE_UIA', False) is True and G.uia_boot is not None:
-                state = G.uia_boot.tree_state(hwnd, timeout=0.6, account_window=True)
-                if state == 'shell':
-                    failure = 'uia_tree_not_ready'
-                    # A restored window can materialize while we inspect it.
-                    # Never toggle the tray icon to rebuild the tree.
-                    editor_ready = composer() is not None
-                can_open = editor_ready or state == 'ok'
-                if can_open:
-                    failure = 'foreground_chat_unavailable'
-
-            if can_open and operation.can_continue():
-                if ((editor_ready and driver.current_chat() in aliases) or driver.open_chat(aliases)) and composer() is not None:
-                    self._require_chat_identity(driver, name, aliases, '前台 UIA')
-                    handled = self.send_verified_uia_text(driver, text, name, username, aliases, operation)
-                    G.log('UIA 发送阶段=%s 原因=%s' % (operation.result.status, operation.result.reason))
-                    return handled
-        except (G.ChatIdentityError, G.DraftDirtyError):
-            raise
-        except Exception as exc:
-            self._foreground_driver = None
-            G.log('前台输入框查询中断：', type(exc).__name__)
-        if operation.effect_started:
-            return operation.result.handled
-        return self.try_visual_reply(text, name, username, operation, failure)
-
     def uia_send(self, text, who, username='', *, require_foreground=False, refresh=False):
         """UIA 单次不透明调用；True 表示已处理，不等于确认送达。"""
         from send_attempt import operation_for_call, bind_runtime_identity
@@ -310,26 +233,33 @@ class SenderMixin:
             for attempt in range(attempts):
                 with self.gui_lock:
                     fresh = self.gui._get_uia(refresh=refresh) if self.gui is not None else None
-                    if refresh or fresh is not None:
+                    if refresh or fresh is not None or getattr(G, 'WEBRIGE_NATIVE_UIA', False):
                         u = fresh
                     self.UIA_CACHE['u'] = u
                 if u is not None:
                     break
                 if attempt + 1 < attempts and operation.can_continue():
-                    G.time.sleep(0.35)
+                    G.time.sleep(0.15 * (attempt + 1))
+                    if not self.wechat_window_alive() or not self.account_send_allowed('UIA 刷新'):
+                        operation.record('cancelled', 'uia_editor_changed')
+                        return False
                 else:
                     break
         except Exception:
-            u = None if refresh else self.UIA_CACHE['u']
+            u = None if refresh or getattr(G, 'WEBRIGE_NATIVE_UIA', False) else self.UIA_CACHE['u']
         if u is None:
             operation.record('not_sent', 'uia_unavailable')
-            return self.try_visual_reply(text, who, username, operation, 'uia_unavailable')
-        if G.BACKGROUND_SEND:
+            return False
+        if G.BACKGROUND_SEND and not getattr(G, 'WEBRIGE_NATIVE_UIA', False):
             self.install_quiet_uia(u)
         keys = self.aliases_for(username, who) if username else [who]
         try:
             native = getattr(G, 'WEBRIGE_NATIVE_UIA', False)
             if native:
+                window = self.snapshot_win_state()
+                if not window['hwnd'] or window['fg'] != window['hwnd']:
+                    operation.record('cancelled', 'uia_foreground_lost')
+                    return False
                 u = native_send_driver(u)
             cur = None
             try:
@@ -422,8 +352,6 @@ class SenderMixin:
             return False
 
         def focus_failed(reason):
-            if getattr(G, 'WEBRIGE_VISUAL_REPLY', False):
-                return self.try_visual_reply(text, who, username, operation, reason)
             operation.record('cancelled', reason)
             return False
 
@@ -487,11 +415,7 @@ class SenderMixin:
             return False
 
     def recover_uia(self, reason=''):
-        """强制重新热激活 UIA（rewrite gate byte + 校验），成功返回 True。
-
-        微信跑久了会把 accessibility gate byte 归零，UIA 引擎就变成「假死」：
-        能读消息、发不出去。以前只能重启桥接；这里让它自己救回来。
-        """
+        """Refresh the bound UIA driver before trying foreground input."""
         try:
             if self.gui is None:
                 return False
@@ -502,9 +426,6 @@ class SenderMixin:
                 return False
             with self.gui_lock:
                 u = self.gui._get_uia(refresh=True)
-            if u is None and getattr(G, 'WEBRIGE_NATIVE_UIA', False) and self.restore_native_uia_window():
-                with self.gui_lock:
-                    u = self.gui._get_uia(refresh=True)
             self.UIA_CACHE['u'] = u
             if u is not None:
                 G.log('UIA 已重新热激活%s' % ('（' + reason + '）' if reason else ''))
@@ -513,41 +434,6 @@ class SenderMixin:
         except Exception as e:
             G.log('UIA 重新热激活异常：', repr(e))
         return False
-
-    def restore_native_uia_window(self):
-        tray = getattr(G, 'uia_boot', None)
-        if tray is None or not self.ACCOUNT.get('verified'):
-            return False
-        import win32gui
-
-        hwnd = int(self.ACCOUNT.get('hwnd') or 0)
-        previous_window, next_try = getattr(self, '_native_uia_restore', (0, 0))
-        now = G.time.monotonic()
-        if not hwnd or (hwnd == previous_window and now < next_try):
-            return False
-
-        def allowed():
-            return (hwnd == self.ACCOUNT.get('hwnd') and self.wechat_window_alive()
-                    and self.account_send_allowed('微信托盘恢复'))
-
-        def hidden():
-            return not win32gui.IsWindowVisible(hwnd) or win32gui.IsIconic(hwnd)
-
-        if not allowed():
-            return False
-        self._native_uia_restore = (hwnd, now + 30)
-        was_hidden = hidden()
-        if not tray.click_tray_icon(hwnd, log=G.log, allowed=allowed):
-            return False
-        for _ in range(6):
-            G.time.sleep(0.15)
-            if not allowed():
-                return False
-            if was_hidden and not hidden():
-                return True
-            if not was_hidden and hidden():
-                return tray.click_tray_icon(hwnd, log=G.log, allowed=allowed)
-        return allowed() and not hidden()
 
     def keyboard_send(self, text, chat_display_name, chat_username=''):
         """键盘输入通道：只读核对会话/草稿 → 粘贴 → 回车 → 回读数据库确认。
@@ -1441,9 +1327,7 @@ class SenderMixin:
         display = G.safe_name(chat_display_name)
         if not self.account_send_allowed('发送'):
             return False
-        # Account verification, window activation and OCR can each take several seconds.
-        scope = (G._SendStateScope(len(text), budget=90) if getattr(G, 'WEBRIGE_VISUAL_REPLY', False)
-                 else G._SendStateScope(len(text)))
+        scope = G._SendStateScope(len(text))
         with _WrgGuiMutex(30000) as gui_mutex, self.send_lock, scope, logical_operation(len(text)) as operation:
             if not gui_mutex.handle:
                 operation.record('not_sent', 'uia_foreground_unavailable')
@@ -1457,13 +1341,10 @@ class SenderMixin:
                 return False
             if not self.sticker_quarantine_allows(chat_username, chat_display_name):
                 return False
-            if getattr(G, 'WEBRIGE_FOREGROUND_REPLY', False):
-                return self.with_window_on_top(lambda: self.foreground_reply(
-                    text, chat_display_name, chat_username, operation), require_foreground=True)
             t_start = G.time.time()
             allow_mark_dead = True
             foreground_fallback = False
-            if G.BACKGROUND_SEND and G.BG_SEND.get('enabled', True):
+            if not getattr(G, 'WEBRIGE_NATIVE_UIA', False) and G.BACKGROUND_SEND and G.BG_SEND.get('enabled', True):
                 G.SEND_STATE['start'] = G.time.time()
                 try:
                     if self.bg_send(text, chat_display_name, chat_username):
@@ -1500,9 +1381,25 @@ class SenderMixin:
                 return operation.result.handled
             with self.gui_lock:
                 if self.gui is None:
-                    G.log('初始化微信窗口驱动…（会抢一下焦点，约 5~10 秒）')
+                    G.log('初始化微信窗口驱动…')
                     self.gui = self.new_window_driver()
             self.bind_gui_window(self.gui)
+            if getattr(G, 'WEBRIGE_NATIVE_UIA', False):
+                # Restore the selected account once. Retry only discovery,
+                # never replay open_chat, clipboard input or submission.
+                operation.record('not_sent', 'uia_foreground_unavailable')
+                def submit_native():
+                    return self.uia_send(text, chat_display_name, chat_username,
+                                         require_foreground=True, refresh=True)
+                try:
+                    handled = self.force_send_foreground(
+                        lambda: prepared_adapter(operation, 'uia', submit_native), require_foreground=True)
+                except (G.ChatIdentityError, G.DraftDirtyError) as exc:
+                    G.log_error('会话或草稿核对没通过，本条未发送：', type(exc).__name__)
+                    return False
+                if handled:
+                    self.fail_streak.pop(chat_username, None)
+                return handled
             uia_available = False
             try:
                 uia_available = self.gui._get_uia() is not None
@@ -1554,31 +1451,14 @@ class SenderMixin:
                         G.log('重新激活后仍未准备好：', type(e).__name__)
             if not operation.can_continue():
                 return operation.result.handled
-            refresh_after_restore = (getattr(G, 'WEBRIGE_NATIVE_UIA', False)
-                                     and self.UIA_CACHE.get('u') is None)
             if not foreground_fallback and operation.reserve('foreground_preparation'):
                 try:
-                    # The previous attempts are proved pre-input failures.
-                    # Preparation may now move the window, then invoke once.
-                    def send_restored():
-                        if refresh_after_restore:
-                            # The cached failure may have been recorded while
-                            # the locked window was minimized or hidden.
-                            return self.uia_send(text, chat_display_name, chat_username,
-                                                 require_foreground=True, refresh=True)
-                        return self.uia_send(text, chat_display_name, chat_username)
-
                     def prepare_foreground():
                         return self.force_send_foreground(lambda: prepared_adapter(
-                            operation, 'uia_foreground', send_restored), require_foreground=refresh_after_restore)
-
-                    sent = prepare_foreground() if refresh_after_restore else self.with_window_on_top(prepare_foreground)
-                    if sent:
+                            operation, 'uia_foreground', send_uia))
+                    if self.with_window_on_top(prepare_foreground):
                         self.fail_streak.pop(chat_username, None)
-                        G.log('安全前台准备后的发送阶段=%s' % operation.result.status)
                         return True
-                    if refresh_after_restore and operation.result.reason == 'prepared:foreground_preparation':
-                        operation.record('not_sent', 'uia_foreground_unavailable')
                 except (G.ChatIdentityError, G.DraftDirtyError) as e:
                     operation.record('identity_mismatch' if isinstance(e, G.ChatIdentityError) else 'draft_dirty', type(e).__name__)
                     return False
@@ -1726,7 +1606,7 @@ class SenderMixin:
                 return False
             with self.gui_lock:
                 if self.gui is None:
-                    G.log('初始化微信窗口驱动…（会抢一下焦点，约 5~10 秒）')
+                    G.log('初始化微信窗口驱动…')
                     self.gui = self.new_window_driver()
             self.bind_gui_window(self.gui)
             try:

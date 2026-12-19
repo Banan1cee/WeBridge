@@ -266,6 +266,57 @@ class DesktopDraftVerification(unittest.TestCase):
 
 
 class WeChatSendVerification(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Keep native extensions loaded across isolated bridge module imports.
+        import wechatauto.uia_driver
+
+    def test_native_provider_rechecks_same_handle_after_a_message(self):
+        from importlib import import_module
+        from unittest.mock import Mock
+        import win32process
+        import uiautomation as auto
+        bridge = str(ROOT / 'transport-source/bridge')
+        with patch.object(sys, 'path', [bridge, *sys.path]), patch.dict(sys.modules, {'engine': Mock()}):
+            native = import_module('native_gui')
+            gui = native.NativeWeChatGUI.__new__(native.NativeWeChatGUI)
+            gui.main_hwnd, gui.pid, gui._uia = 42, 17, Mock()
+            root = Mock(NativeWindowHandle=42)
+            with patch.object(win32process, 'GetWindowThreadProcessId', return_value=(1, 17)) as pid, \
+                 patch.object(native.uia_boot, 'tree_state', side_effect=['shell', 'ok', 'ok', 'ok']), \
+                 patch.object(auto, 'ControlFromHandle', return_value=root) as handle, \
+                 patch.object(native, 'WeChatUIA', side_effect=lambda hwnd: Mock(hwnd=hwnd)):
+                self.assertIsNone(gui._get_uia())
+                self.assertIsNone(gui._uia)
+                handle.assert_not_called()
+                uia = gui._get_uia()
+                self.assertIs(uia._win, root)
+                self.assertIsNot(gui._get_uia(), uia)
+                pid.side_effect = [(1, 17), (1, 19)]
+                self.assertIsNone(gui._get_uia())
+                self.assertIsNone(gui._uia)
+                self.assertFalse(gui.calibrate_layout())
+
+    def test_chat_activity_wakes_a_cold_heartbeat_without_waiting_twenty_seconds(self):
+        from importlib import import_module
+        from unittest.mock import Mock
+        bridge = str(ROOT / 'transport-source/bridge')
+        engine = Mock(WEBRIGE_NATIVE_UIA=True, WEBRIGE_REQUIRE_WINDOW_OWNERSHIP=True, SEND_STATE={})
+        engine.uia_boot.tree_state.side_effect = ['shell', 'ok']
+        runtime = Mock(bot_url='http://localhost/webhook/wechat', ACCOUNT={'verified': True, 'hwnd': 42, 'pid': 17})
+        runtime.uia_activity = threading.Event()
+        runtime.uia_activity.set()
+        runtime.foreground_is_moments.return_value = False
+        runtime.selected_window_ready.return_value = runtime.wechat_window_alive.return_value = True
+        engine.time.sleep.side_effect = [None, StopIteration()]
+        with patch.object(sys, 'path', [bridge, *sys.path]), patch.dict(sys.modules, {'engine': engine}):
+            loop = import_module('loop_mixin')
+            with patch.object(loop, 'G', engine), self.assertRaises(StopIteration):
+                loop.LoopMixin.bridge_heartbeat(runtime)
+        self.assertEqual([call.kwargs['json']['uia'] for call in engine.LOCAL_HTTP.post.call_args_list], [False, True])
+        self.assertFalse(runtime.uia_activity.is_set())
+        self.assertEqual(engine.time.sleep.call_args_list[0].args, (0.25,))
+
     def test_zstd_mentions_prefer_account_ids_and_only_fall_back_at_start(self):
         from importlib import import_module
         from unittest.mock import Mock
@@ -315,43 +366,6 @@ class WeChatSendVerification(unittest.TestCase):
             self.assertEqual([call.kwargs['since_seq'] for call in db.get_new_messages.call_args_list], [9000, 9001])
             dispatch.assert_called_once_with(chat, [message])
 
-    def test_foreground_reply_rechecks_a_cold_window_without_toggling_tray(self):
-        from importlib import import_module
-        from unittest.mock import Mock
-        import uiautomation as auto
-        from uiautomation.uiautomation import _AutomationClient
-        from wechatauto import uia_driver
-
-        bridge = str(ROOT / 'transport-source/bridge')
-        engine = Mock(WEBRIGE_NATIVE_UIA=True)
-        engine.uia_boot.tree_state.side_effect = ['shell', 'ok']
-        runtime = Mock(ACCOUNT={'hwnd': 42})
-        runtime.aliases_for.return_value = ['实验']
-        runtime.restore_native_uia_window.return_value = True
-        runtime.force_send_foreground.return_value = True
-        operation = Mock(effect_started=False)
-        shell = Mock()
-        shell.Element.FindFirst.side_effect = [None, object(), object()]
-        editor = Mock(ControlType=auto.ControlType.EditControl)
-        with patch.object(sys, 'path', [bridge, *sys.path]), patch.dict(sys.modules, {'engine': engine}):
-            sender = import_module('sender_mixin')
-            with (patch.object(sender, 'G', engine),
-                  patch('send_attempt.bind_runtime_identity', return_value=True),
-                  patch.object(auto, 'ControlFromHandle', return_value=shell),
-                  patch.object(_AutomationClient, 'instance'),
-                  patch.object(auto.Control, 'CreateControlFromElement', return_value=editor),
-                  patch.object(uia_driver, 'WeChatUIA') as driver):
-                driver.return_value.open_chat.return_value = True
-                sender.SenderMixin.foreground_reply(runtime, '正文', '实验', 'group@chatroom', operation)
-        runtime.restore_native_uia_window.assert_not_called()
-        runtime.force_send_foreground.assert_not_called()
-        with self.assertRaisesRegex(RuntimeError, 'context menu disabled'):
-            driver.return_value._right_click()
-        driver.return_value.open_chat.assert_called_once_with(['实验'])
-        runtime._require_chat_identity.assert_called_once()
-        runtime.send_verified_uia_text.assert_called_once()
-        runtime.try_visual_reply.assert_not_called()
-
     def test_verified_uia_accepts_narrow_editor_but_not_generic_search_or_shell(self):
         from types import SimpleNamespace
         from importlib import import_module
@@ -398,54 +412,6 @@ class WeChatSendVerification(unittest.TestCase):
                          [(17, True), (17, True), (19, False), (19, False)])
         self.assertEqual([probe.args[0] for probe in engine.uia_boot.tree_state.call_args_list], [42, 44])
 
-    def test_foreground_reply_uses_verified_editor_or_visual_fallback(self):
-        from importlib import import_module
-        from unittest.mock import Mock
-        import uiautomation as auto
-        from uiautomation.uiautomation import _AutomationClient
-        from wechatauto import uia_driver
-
-        bridge = str(ROOT / 'transport-source/bridge')
-        with patch.object(sys, 'path', [bridge, *sys.path]), patch.dict(sys.modules, {'engine': Mock()}):
-            sender = import_module('sender_mixin')
-            runtime = Mock(ACCOUNT={'hwnd': 42})
-            runtime.aliases_for.return_value = ['实验']
-            operation = Mock(effect_started=False)
-            editor = Mock(ControlType=auto.ControlType.EditControl)
-            with (patch('send_attempt.bind_runtime_identity', return_value=True),
-                  patch.object(auto, 'ControlFromHandle') as root,
-                  patch.object(_AutomationClient, 'instance'),
-                  patch.object(auto.Control, 'CreateControlFromElement', return_value=editor),
-                  patch.object(uia_driver, 'WeChatUIA') as driver):
-                driver.return_value.current_chat.return_value = '实验'
-                send = sender.SenderMixin.foreground_reply
-                send(runtime, '正文', '实验', 'group@chatroom', operation)
-                driver.assert_called_once_with(hwnd=42)
-                runtime._require_chat_identity.assert_called_once()
-                runtime.send_verified_uia_text.assert_called_once()
-                runtime.try_visual_reply.assert_not_called()
-                root.return_value.Element.FindFirst.return_value = None
-                send(runtime, '正文', '实验', 'group@chatroom', operation)
-                runtime.try_visual_reply.assert_called_once()
-                operation.effect_started = True
-                send(runtime, '正文', '实验', 'group@chatroom', operation)
-                runtime.try_visual_reply.assert_called_once()
-                driver.assert_called_once_with(hwnd=42)
-                runtime.ACCOUNT['hwnd'] = 43
-                send(runtime, '正文', '实验', 'group@chatroom', operation)
-                driver.assert_called_with(hwnd=43)
-
-    def test_visual_group_title_accepts_ocr_spacing_in_member_count(self):
-        from importlib import import_module
-        from unittest.mock import Mock
-        bridge = str(ROOT / 'transport-source/bridge')
-        with patch.object(sys, 'path', [bridge, *sys.path]), patch.dict(sys.modules, {'cv2': Mock(), 'numpy': Mock()}):
-            label = import_module('visual_reply').chat_title_label
-            for title in ('实 验 （ 3 ）', '实 验 ( 1 2 )', '实验(3)'):
-                self.assertEqual(label(title, 'abc@chatroom').replace(' ', ''), '实验')
-            self.assertEqual(label('实 验 （ 3 ）', 'user'), '实 验 （ 3 ）')
-            self.assertEqual(label('实验（研发）', 'abc@chatroom'), '实验（研发）')
-
     def test_provider_search_reads_each_new_window_and_falls_back_for_old_controls(self):
         from importlib import import_module
         from types import SimpleNamespace
@@ -468,169 +434,57 @@ class WeChatSendVerification(unittest.TestCase):
                 upstream._chat_input.assert_called_once_with(second)
                 self.assertIs(upstream._win, first)
 
-    def test_visual_reply_stops_before_input_for_ambiguous_titles(self):
+    def test_native_file_delivery_waits_for_controls_and_never_replays_a_paste(self):
+        from contextlib import nullcontext
         from importlib import import_module
         from unittest.mock import Mock
         bridge = str(ROOT / 'transport-source/bridge')
-        # This rejection occurs before capturing any pixels. Avoid reloading
-        # native extensions when other isolated fixtures restore sys.modules.
-        with patch.object(sys, 'path', [bridge, *sys.path]), patch.dict(sys.modules, {'cv2': Mock(), 'numpy': Mock()}):
-            visual = import_module('visual_reply')
-            runtime = Mock(ACCOUNT={'hwnd': 1, 'pid': 2})
-            runtime.db.nickname_map.return_value = {'owner': 'Banan1ce', 'another': 'BananIce'}
-            with patch.object(visual, 'log'):
-                self.assertFalse(visual.send_visual(runtime, 'reply', 'Banan1ce', 'owner', Mock()))
-            runtime.force_send_foreground.assert_not_called()
+        engine = Mock(WEBRIGE_NATIVE_UIA=True, ROOT='root', os=os, SEND_STATE={})
+        engine._SendStateScope.side_effect = lambda _: nullcontext()
+        engine.resolve_sticker_target.return_value = ('friend', ['测试'])
+        engine.sticker_alias_match.side_effect = lambda current, names: current in names
+        engine.sticker_result.side_effect = lambda status, reason, **kw: dict(status=status, detail=reason, **kw)
+        with patch.object(sys, 'path', [bridge, *sys.path]), patch.dict(sys.modules, {'engine': engine}):
+            files = import_module('sticker_mixin')
+            sender = import_module('sender_mixin')
+            for scenario in ('shell', 'ready', 'changed', 'uncertain'):
+                with self.subTest(scenario=scenario), patch.object(sender, 'native_send_driver', side_effect=lambda u: u):
+                    runtime = Mock(ACCOUNT={'hwnd': 42, 'verified': True}, send_lock=threading.Lock(),
+                                   gui_lock=threading.Lock(), sticker_draft_quarantine={})
+                    runtime.gui.main_hwnd = 42
+                    desktop = engine.WindowsDesktop.return_value
+                    desktop.foreground.side_effect = lambda hwnd: hwnd == 42
+                    uia = Mock()
+                    uia.current_chat.return_value = '测试'
+                    runtime.gui._get_uia.side_effect = [None] * 4 if scenario == 'shell' else [None, uia]
+                    if scenario == 'changed':
+                        desktop.foreground.side_effect = [True, True, True, False]
+                    engine.guarded_sticker_send.reset_mock()
+                    engine.guarded_sticker_send.return_value = {
+                        'status': 'unconfirmed' if scenario == 'uncertain' else 'confirmed'}
+                    outcome = files.StickerMixin.send_sticker(runtime, 'test.docx', '测试', 'friend', job_id='job',
+                                                             attachment_root='root', attachment_validate=Mock())
+                    if scenario in ('shell', 'changed'):
+                        engine.guarded_sticker_send.assert_not_called()
+                        self.assertEqual(outcome['status'], 'failed' if scenario == 'shell' else 'cancelled')
+                    else:
+                        engine.guarded_sticker_send.assert_called_once()
+                        self.assertTrue(engine.guarded_sticker_send.call_args.kwargs['strict_receipt'])
+                        self.assertEqual(outcome['status'], 'unconfirmed' if scenario == 'uncertain' else 'confirmed')
+                    self.assertEqual('friend' in runtime.sticker_draft_quarantine, scenario == 'uncertain')
+                    self.assertTrue(all(c.kwargs.get('refresh') for c in runtime.gui._get_uia.call_args_list))
 
-    def test_packaged_text_fallback_never_right_clicks_or_submits_unverified_input(self):
+    def test_wechat_delivery_excludes_visual_and_background_fallbacks(self):
+        from webrige import config_for_bridge
+        settings = config_for_bridge({}, 'test')['wechat']
+        self.assertFalse(settings['backgroundSend'])
+        self.assertFalse(settings['keyboardFallback'])
         stage = Path(os.environ.get('WEBRIGE_TEST_STAGE', ROOT / 'stage'))
-        if not (stage / 'bridge/visual_reply.py').exists():
-            self.skipTest('Requires packaged bridge')
-        code = r"""
-import sys
-from unittest.mock import Mock, patch
-from contextlib import nullcontext
-from PIL import Image
-sys.path.insert(0, 'bridge')
-import visual_reply as v
-from send_attempt import SendOperation
-for scenario in ['normal','switch','draft','focus','mismatch','covered','uncovered','lost_during_raise','covered_after_paste',
-                 'bright_hint','transient','typed_draft','static','new_draft','changed_hint','selection','lost_during_probe']:
- v.CARET_WAIT=.30 if scenario in ('bright_hint','typed_draft','static','changed_hint','selection','lost_during_probe') else 0
- runtime=Mock(ACCOUNT={'hwnd':100,'pid':101})
- runtime.db.nickname_map.return_value={'u':'Test'}
- win=Mock();win.GetForegroundWindow.return_value=100;win.ClientToScreen.return_value=(0,0)
- win.GetClientRect.return_value=(0,0,800,600);win.GetAncestor.return_value=100
- if scenario in ('covered','uncovered','lost_during_raise'):
-  win.GetAncestor.return_value=222
-  def raise_window(*args):
-   assert args[:2]==(100,0)
-   if scenario=='uncovered': win.GetAncestor.return_value=100
-   if scenario=='lost_during_raise': win.GetForegroundWindow.return_value=222
-  win.SetWindowPos.side_effect=raise_window
- win.GetCursorPos.return_value=(285,458)
- auto=Mock();api=Mock();api.SetThreadDpiAwarenessContext.return_value=0;api.GetDpiForWindow.return_value=96
- api.GetSystemMetrics.side_effect=lambda i: {76:-1920,77:0,78:3840,79:1080}[i]
- api.SendInput.side_effect=lambda n,*_:n
- image=Image.new('RGB',(800,600),'white')
- if scenario=='draft': image.paste('black',(300,455,355,495))
- frames=[]
- probe=[]
- def grab(*args,**kwargs):
-  frames.append(1)
-  im=image.copy()
-  if scenario=='transient' and len(frames)<=2 or scenario=='new_draft' and len(frames)>2:
-   im.paste('black',(300,455,355,495))
-  if scenario in ('bright_hint','typed_draft','static','changed_hint','selection','lost_during_probe'):
-   im.paste('gray',(270,454,330,468))
-   if any(c.args[0]=='{Ctrl}{End}' for c in auto.SendKeys.call_args_list):
-    probe.append(1)
-    if len(probe)>=2 and scenario!='static':
-     cx=332 if scenario=='typed_draft' else 264
-     im.paste('black',(cx,452,cx+2,470))
-    if len(probe)>2 and scenario=='changed_hint':
-     im.paste('black',(343,454,358,468))
-  return im
- def send(key,**kwargs):
-  if key=='{Ctrl}{End}' and scenario=='lost_during_probe': win.GetForegroundWindow.return_value=303
-  if key=='{Ctrl}v' and scenario=='switch': runtime.ACCOUNT['pid']=222
-  if key=='{Ctrl}v' and scenario=='covered_after_paste': win.GetAncestor.return_value=222
-  if key=='{Ctrl}c' and scenario=='focus': win.GetForegroundWindow.return_value=303
- auto.SendKeys.side_effect=send
- current=lambda verify_copy=False:not (verify_copy and scenario=='mismatch' or scenario=='selection' and any(c.args[0]=='{Ctrl}c' for c in auto.SendKeys.call_args_list))
- op=SendOperation();op.reserve('visual_reply')
- with patch.object(v,'auto',auto),patch.object(v,'win32gui',win),patch.object(v.ctypes.windll,'user32',api),patch.object(v,'composer',return_value=(250,440,540,150)),patch.object(v.ImageGrab,'grab',return_value=image),patch.object(v.MomentsOCR,'recognize',return_value=[('Test',35,10,70,20)]),patch.object(v,'reply_clipboard',return_value=nullcontext(current)),patch.object(v,'log'):
-  v.ImageGrab.grab.side_effect=grab
-  v.send_visual(runtime,'test','Test','u',op)
- keys=[c.args[0] for c in auto.SendKeys.call_args_list]
- assert keys.count('{Enter}')==int(scenario in ('normal','uncovered','bright_hint','transient')) and not auto.RightClick.called,(scenario,keys,op.result.reason)
- if scenario in ('draft','typed_draft','static','new_draft','selection','changed_hint','lost_during_probe'):
-  assert not op.effect_started and op.result.reason=='wechat_editor_unverified',(scenario,keys,op.result.reason)
-  assert '{Ctrl}v' not in keys and '{Delete}' not in keys
- assert win.SetWindowPos.call_count==int(scenario in ('covered','uncovered','lost_during_raise'))
- if scenario in ('covered','lost_during_raise'):
-  assert op.result.reason=='wechat_obscured' and not keys and not api.SendInput.called
- assert not runtime.force_send_foreground.called
-"""
-        subprocess.run([str(stage / 'python/python.exe'), '-B', '-c', code], cwd=stage, check=True, timeout=25)
-
-    def test_packaged_visual_file_requires_proof_and_receipt(self):
-        stage = Path(os.environ.get('WEBRIGE_TEST_STAGE', ROOT / 'stage'))
-        if not (stage / 'bridge/visual_reply.py').exists():
-            self.skipTest('Requires packaged bridge')
-        code = r"""
-import sys
-from unittest.mock import Mock, patch
-from contextlib import nullcontext
-from PIL import Image
-sys.path.insert(0,'bridge')
-import visual_reply as v, sticker_transport as transport
-for user in ['friend','team@chatroom']:
- for scenario in ['ok','blink','delayed','empty','tile','expanded','moved','draft','wrong','changed','focus','cancel','no_receipt','blocked','miss']:
-  v.CARET_WAIT=.66 if scenario=='blink' else 0
-  runtime=Mock(ACCOUNT={'hwnd':100,'pid':101})
-  runtime.db.nickname_map.return_value={user:'Test'}
-  runtime.db.get_messages.return_value=[]
-  runtime.db.account='a'
-  runtime.db.wxid='self'
-  runtime.db.get_new_messages.return_value=[dict(sort_seq=1,sender_username='self',type='文件',
-       content='<msg><title>报告.docx</title></msg>')]
-  win=Mock()
-  win.GetForegroundWindow.return_value=100
-  win.ClientToScreen.return_value=(0,0)
-  win.GetClientRect.return_value=(0,0,800,600)
-  win.GetAncestor.return_value=100
-  api=Mock()
-  api.GetDpiForWindow.return_value=96
-  api.SetThreadDpiAwarenessContext.return_value=0
-  api.GetSystemMetrics.side_effect=lambda i: {76:0,77:0,78:1920,79:1080}[i]
-  api.SendInput.side_effect=lambda n,*_:0 if scenario=='blocked' else n
-  win.GetCursorPos.return_value=(750,380) if scenario=='miss' else (285,458)
-  image=Image.new('RGB',(800,600),'white')
-  if scenario=='draft': image.paste('black',(300,455,355,495))
-  auto=Mock()
-  events=[]
-  frames=[]
-  def grab(*args,**kwargs):
-   frame=image.copy()
-   if scenario=='blink' and not frames:
-    frame.paste('black',(264,454,266,470))
-   frames.append('{Ctrl}v' in events)
-   if frames[-1] and scenario!='empty' and (scenario!='delayed' or sum(frames)>2):
-    frame.paste('black',(300,455,355,495))
-   return frame
-  def send(key,**kw):
-   events.append(key)
-   if key=='{Ctrl}v' and scenario=='focus':win.GetForegroundWindow.return_value=200
-   if key=='{Enter}' and scenario=='no_receipt':runtime.db.get_new_messages.side_effect=OSError()
-  auto.SendKeys.side_effect=send
-  def validate(path,root):
-   return path, (int(scenario=='changed' and '{Ctrl}v' in events),)
-  def gate():
-   return not (scenario=='cancel' and '{Ctrl}v' in events)
-  def labels(im,**kw):
-   if scenario=='ok':assert im.height<=80, 'unnecessary tile OCR'
-   return [('报告.docx',0,0,40,10),('10KB',0,12,40,10)] if scenario=='tile' and im.height>80 else [('Test',35,10,70,20)]
-  def editor(im):
-   if '{Ctrl}v' in events:
-    if scenario=='expanded':return (250,400,540,190)
-    if scenario=='moved':return (270,400,520,190)
-   return (250,440,540,150)
-  current=lambda verify_copy=False:not (verify_copy and scenario in ['wrong','tile'])
-  with patch.object(v,'auto',auto),patch.object(v,'win32gui',win),patch.object(v.ctypes.windll,'user32',api),patch.object(v,'composer',return_value=(250,440,540,150)),patch.object(v.ImageGrab,'grab',return_value=image),patch.object(v.MomentsOCR,'recognize',side_effect=labels),patch.object(v,'reply_clipboard',return_value=nullcontext(current)),patch.object(v,'log'),patch.object(transport,'_file_marker',return_value={'name':'报告.docx'}):
-   v.composer.side_effect=editor
-   v.ImageGrab.grab.side_effect=grab
-   result=v.send_visual_file(runtime,'Test',user,'报告.docx','root',validate,gate,Mock())
-  success=scenario in ['ok','tile','expanded','blink','delayed']
-  assert events.count('{Enter}')==int(success or scenario=='no_receipt'), (scenario,events,result)
-  if scenario=='blink':assert not api.SendInput.called
-  if scenario=='empty':assert events==['{Ctrl}v'] and result['reason']=='file_paste_empty'
-  assert events.count('{Ctrl}v')==int(scenario not in ['draft','blocked','miss']) and not auto.RightClick.called
-  if scenario in ['blocked','miss']:
-   assert result['reason']=='wechat_pointer_failed' and api.SendInput.call_count==1
-  assert result['status']==('confirmed' if success else 'failed' if scenario in ['draft','blocked','miss'] else 'unconfirmed'),(scenario,result)
-"""
-        subprocess.run([str(stage / 'python/python.exe'), '-B', '-c', code], cwd=stage, check=True, timeout=25)
+        if os.environ.get('WEBRIGE_TEST_STAGE'):
+            self.assertFalse((stage / 'bridge/visual_reply.py').exists())
+        for module in ('sender_mixin.py', 'sticker_mixin.py'):
+            source = (ROOT / 'transport-source/bridge' / module).read_text('utf-8')
+            self.assertNotIn('visual_reply', source)
 
     def test_reply_clipboard_uses_and_releases_a_private_owner_window(self):
         from importlib import import_module
@@ -786,13 +640,16 @@ for user in ['friend','team@chatroom']:
                     runtime.bind_gui_window = Mock()
                     runtime._require_chat_identity = Mock()
                     runtime.force_send_foreground = foreground
-                    runtime.with_window_on_top = lambda callback: callback()
+                    runtime.with_window_on_top = Mock(side_effect=AssertionError('extra foreground attempt'))
+                    runtime.keyboard_send = runtime.bg_send = Mock(side_effect=AssertionError('unexpected fallback'))
                     runtime.snapshot_win_state = lambda: {'hwnd': 100, 'fg': 100 if restored else 200}
                     runtime.send_verified_uia_text = lambda u, text, who, username, aliases, turn: turn.opaque(
                         'fixture_submit', lambda: u.send_text(text))
                     with patch.object(sender, '_WrgGuiMutex', side_effect=lambda _: nullcontext(SimpleNamespace(handle=1))), patch.object(
                             sender, 'native_send_driver', side_effect=lambda u: u):
                         self.assertEqual(runtime.send_text('测试回复', '测试群', 'test@chatroom'), has_controls)
+                    runtime.keyboard_send.assert_not_called()
+                    self.assertTrue(all(c.kwargs.get('refresh') for c in runtime.gui._get_uia.call_args_list))
                     if has_controls:
                         uia.send_text.assert_called_once_with('测试回复')
                         runtime._require_chat_identity.assert_called_once()
@@ -1734,6 +1591,7 @@ bridge.bot_url = 'http://127.0.0.1:1/webhook/wechat'
 bridge.token = 'mock'
 bridge.pending = entry.DATA / 'pending.sqlite3'
 bridge.retry_wake = Mock()
+bridge.uia_activity = entry.threading.Event()
 bridge.post_lock = entry.threading.Lock()
 bridge.display_name = lambda chat: 'test'
 bridge.self_identity_ids = lambda: {'owner'}
@@ -1748,6 +1606,7 @@ with sqlite3.connect(bridge.pending) as db:
     with patch.object(entry,'settings_at',return_value={'routes':[dict(id='p',account='owner')]}):
         bridge.on_message(dict(username='p',sender_username='p',local_id=77,content=xml,type=WeChatDB._msg_type_name((57<<32)|49),
                                local_type=(57<<32)|49,create_time=time.time()),None)
+    assert bridge.uia_activity.is_set()
     data=json.loads(db.execute('SELECT payload FROM inbox').fetchone()[0])
     assert data['attachment_kind']=='image' and 'question' in data['text'] and not data['attachment_only']
     assert bridge.get_attachment.call_args.args[0]['local_id']==23

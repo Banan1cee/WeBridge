@@ -19,7 +19,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Webrige")]
 [assembly: System.Reflection.AssemblyProduct("Webrige")]
-[assembly: System.Reflection.AssemblyVersion("1.1.7.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.8.0")]
 
 internal static class Program
 {
@@ -504,7 +504,7 @@ internal sealed partial class WorkspaceWindow : Window
                 "当前选择 · " + (display.Length > 0 ? display + " · " + SelectedAccountId : SelectedAccountId);
         }
         if (uiaStatus != null)
-            uiaStatus.Text = windowVerified ? (uiaReady ? "已核验账号窗口 · UIA 可用" : "账号已核验 · UIA 未就绪，发送时尝试前台画面核验") :
+            uiaStatus.Text = windowVerified ? (uiaReady ? "已核验账号窗口 · UIA 可用" : "账号已核验 · 等待微信开放聊天控件，来消息时自动重查") :
                 (bridgeState == "stopped" ? "启动桥接后核验账号窗口" :
                  (accountWindowReason.Length > 0 ? accountWindowReason : "正在核验所选账号的窗口"));
         if (bridgeStop != null) bridgeStop.IsEnabled = bridgeState == "starting" || bridgeState == "running";

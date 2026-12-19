@@ -354,6 +354,7 @@ class LoopMixin:
         restricted = low_integrity()
         if restricted:
             G.log_warn('桥接运行在低完整性级别，Windows 可能阻止点击和粘贴。请从正常安装目录启动 Webrige。')
+        activity = vars(self).get('uia_activity')
         native_window = (0, 0)
         native_state = None
         while True:
@@ -453,7 +454,19 @@ class LoopMixin:
                         % (hb_misses, status if status is not None else '-', hint,
                            type(e).__name__, repr(e)[:160])
                     )
-            G.time.sleep(20)
+            if activity is None:
+                G.time.sleep(20)
+            else:
+                # Coalesce bursts. Once ready, the sender still obtains a fresh
+                # provider for each reply, without waiting for the next heartbeat.
+                cold = bool(native_window[0] and native_state != 'ok')
+                if cold:
+                    if activity.wait(5):
+                        G.time.sleep(0.25)
+                    activity.clear()
+                else:
+                    activity.clear()
+                    G.time.sleep(20)
 
     def config_watch(self):
         """盯 config.json 的修改时间：启动器一保存就热更新，不用重启桥接。

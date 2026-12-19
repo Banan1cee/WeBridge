@@ -69,7 +69,7 @@ def uia_probe(handle, selected, directory=''):
         return {'ok': False, 'detail': '核验期间微信窗口已变化，请重新检查。'}
     state = uia_boot.tree_state(hwnd, timeout=1.5, account_window=True, verified=True)
     if state == 'shell':
-        return {'ok': False, 'fallback': True, 'detail': '账号已核验，微信只提供了窗口外壳。文字和文件将尝试前台核验后粘贴，请保持微信主窗口可见。'}
+        return {'ok': False, 'fallback': True, 'detail': '账号已核验，微信只提供了窗口外壳。请打开微信聊天页。桥接收到新消息时会重新检查，控件不可用时暂停发送。'}
     if state != 'ok':
         return {'ok': False, 'detail': '未能读取微信控件，请确认微信主窗口可用后重试。'}
     return {'ok': True, 'detail': '已读到所选账号微信主窗口的原生会话列表或聊天输入框。'}
@@ -216,7 +216,7 @@ def snapshot(install, state, settings, health, last_seen, ready, uptime, port):
     rows.append({'name': 'UIA 可用', 'ok': uia, 'fallback': fallback, 'detail':
                  '桥接能读取所选账号的窗口控件。' if uia else
                  '尚未核验所选账号的窗口，暂时无法检查。' if uia is None else
-                 '原生控件未暴露。文字和文件将尝试前台核验后粘贴。' if fallback else
+                 '原生控件未暴露。收到新消息时将自动重查，控件不可用时不会输入。' if fallback else
                  '未能读取微信控件，可点「UIA 自检」重测。'})
     ffmpeg = (matching and health.get('ffmpeg')) or bool(shutil.which('ffmpeg') or
         (install / 'ffmpeg.exe').is_file() or list((install / 'python/Lib/site-packages/imageio_ffmpeg/binaries').glob('ffmpeg*.exe')))

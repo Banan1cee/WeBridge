@@ -135,24 +135,22 @@ class StickerMixin:
                                         reason='uia_foreground_lost')
                         if not current_gui.use_window(hwnd) or int(current_gui.main_hwnd) != hwnd:
                             return G.sticker_result('failed', 'unable to bind the verified account window')
-                        if attachment_root and attachment_validate and getattr(G, 'WEBRIGE_NATIVE_UIA', False):
+                        if getattr(G, 'WEBRIGE_NATIVE_UIA', False):
                             from sender_mixin import native_send_driver
-                            from wechatauto.uia_driver import WeChatUIA
-                            uia = None
-                            if G.uia_boot.tree_state(hwnd, timeout=1.5, account_window=True, verified=True) == 'ok':
-                                driver = WeChatUIA(hwnd=hwnd)
-                                driver._win = desktop.automation.ControlFromHandle(hwnd)
-                                if driver._win and int(driver._win.NativeWindowHandle) == hwnd:
-                                    uia = native_send_driver(driver)
-                                    def no_context_menu():
-                                        raise RuntimeError('context menu disabled for files')
-                                    uia._right_click = no_context_menu
+                            for attempt in range(4):
+                                if not gate_open() or not desktop.foreground(hwnd) or int(current_gui.main_hwnd) != hwnd:
+                                    return G.sticker_result('cancelled', 'window changed before UIA refresh')
+                                uia = current_gui._get_uia(refresh=True)
+                                if uia is not None:
+                                    uia = native_send_driver(uia)
+                                    break
+                                if attempt < 3:
+                                    G.time.sleep(0.15 * (attempt + 1))
                         else:
-                            # 冷启动/驱动重建后缓存未初始化不等于不可用，先走正式获取入口。
                             uia = getattr(current_gui, '_uia', None) or current_gui._get_uia()
                         if uia is None:
-                            if not (attachment_root and attachment_validate and getattr(G, 'WEBRIGE_VISUAL_REPLY', False)):
-                                return G.sticker_result('failed', 'UIA target proof is unavailable')
+                            return dict(G.sticker_result('failed', 'UIA target proof is unavailable'),
+                                        reason='uia_tree_not_ready')
                         else:
                             search_keys = [chat_display_name] + [a for a in aliases if a and a != chat_display_name]
                             try:
@@ -194,20 +192,7 @@ class StickerMixin:
                         G.SEND_STATE['start'] = G.time.time()
                         try:
                             options = {'path_validator': attachment_validate, 'strict_receipt': True, 'confirm_timeout': 20.0} if attachment_validate else {}
-                            if uia is None:
-                                from visual_reply import send_visual_file
-
-                                def visual_gate():
-                                    return (transaction_gate() and pinned_account_valid()
-                                            and self.sticker_activity_allowed(canonical)
-                                            and self.gui is current_gui and int(current_gui.main_hwnd) == hwnd
-                                            and canonical not in self.sticker_draft_quarantine)
-
-                                G.log('[delivery] stage=file route=foreground_visual')
-                                outcome = send_visual_file(self, chat_display_name, canonical, path, directory,
-                                                           attachment_validate, visual_gate, desktop)
-                            else:
-                                outcome = G.guarded_sticker_send(current_gui, uia, hwnd, aliases, path, directory, self.db, canonical, gate=transaction_gate, account_valid=pinned_account_valid, activity_allowed=lambda: self.sticker_activity_allowed(canonical), desktop=desktop, **options)
+                            outcome = G.guarded_sticker_send(current_gui, uia, hwnd, aliases, path, directory, self.db, canonical, gate=transaction_gate, account_valid=pinned_account_valid, activity_allowed=lambda: self.sticker_activity_allowed(canonical), desktop=desktop, **options)
                             if not isinstance(outcome, dict) or outcome.get('status') not in {'confirmed', 'unconfirmed', 'failed', 'cancelled'}:
                                 raise ValueError('unknown attachment result')
                         except Exception:

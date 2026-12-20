@@ -28,6 +28,7 @@ from wechat_accounts import account_directory
 sys.path[:0] = [str(ROOT / 'bridge'), str(ROOT / 'examples')]
 
 import engine as bridge
+from chat_images import MAX_WAIT, RecentImages, select_image
 from app import BridgeRuntime
 import moments
 from pat import looks_like_pat, parse_pat, targets_self
@@ -83,6 +84,7 @@ class WebrigeBridge(BridgeRuntime):
         self.pending = DATA / ('pending-' + sha256(self.db.wxid.encode()).hexdigest() + '.sqlite3')
         self.followups = {}
         self.followup_lock = threading.Lock()
+        self.recent_images = RecentImages()
         with sqlite3.connect(self.pending) as db:
             db.execute('CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY, payload TEXT, created INTEGER)')
             db.execute('PRAGMA secure_delete=ON')
@@ -209,32 +211,24 @@ class WebrigeBridge(BridgeRuntime):
         digest = sha256(repr((self.db.wxid, msg['username'], msg.get('shard'), msg['local_id'])).encode()).hexdigest()
         dest = make_directory(cache / digest)
         chat, lid, shard = msg['username'], int(msg['local_id']), msg.get('shard')
+        timeout = 20
+        if kind == 'image':
+            budget = option(settings_at(SETTINGS), 'imageWait', MAX_WAIT, 0, MAX_WAIT)
+            deadline = time.monotonic() + budget
+            timeout = budget + 0.4
 
         def collect():
             media = self._get_media()
             if kind == 'image':
-                deadline = time.monotonic() + option(settings_at(SETTINGS), 'imageWait', 12, 0, 30)
-                delay = 0.35
-                while True:
-                    for tier in ('full', 'best'):
-                        try:
-                            image = media.download_image(chat, lid, save_dir=str(dest), shard=shard, tier=tier)
-                            if image and Path(image).is_file() and Path(image).stat().st_size:
-                                return image, ''
-                        except (OSError, RuntimeError, ValueError):
-                            pass
-                    left = deadline - time.monotonic()
-                    if left <= 0:
-                        break
-                    time.sleep(min(delay, left))
-                    delay = min(2, delay * 2)
-                if msg.get('quoted'):
-                    return None
-                raw = self.image_ui_fallback(msg)
-                if raw and len(raw) <= 8 * 1024 * 1024:
-                    target = dest / '微信图片.jpg'
-                    target.write_bytes(raw)
-                    return str(target), ''
+                def read_full():
+                    return media.download_image(chat, lid, save_dir=str(dest), shard=shard, tier='full')
+
+                def request_original(until):
+                    return self.image_ui_fallback(msg, original_deadline=until)
+
+                return select_image(read_full, dest, deadline,
+                                    None if msg.get('quoted') or msg.get('passive_image') else request_original,
+                                    bridge.log, prefer_original=msg.get('prefer_original', False))
             else:
                 for delay in (0, 0.5, 1.5, 3, 4, 4, 4):
                     time.sleep(delay)
@@ -247,7 +241,6 @@ class WebrigeBridge(BridgeRuntime):
                         return path, name
             return None
 
-        timeout = max(20, option(settings_at(SETTINGS), 'imageWait', 12, 0, 30) + 8) if kind == 'image' else 20
         outcome = run_media_with_timeout(collect, '图片' if kind == 'image' else '文件', msg, bridge.log, timeout=timeout)
         if outcome:
             path, name = outcome
@@ -338,6 +331,14 @@ class WebrigeBridge(BridgeRuntime):
             elif not kind and mention_required and msg.get('type') == '语音':
                 return
             elif kind:
+                image_key = (self.db.wxid, chat, sender)
+                with self.followup_lock:
+                    if kind == 'image':
+                        self.recent_images.remember(image_key, msg)
+                    else:
+                        self.recent_images.items.pop(image_key, None)
+                if kind == 'image' and mention_required:
+                    msg = dict(msg, passive_image=True)
                 try:
                     attachment = self.get_attachment(msg, kind)
                 except (OSError, RuntimeError, ValueError):
@@ -414,10 +415,21 @@ class WebrigeBridge(BridgeRuntime):
             except (OSError, RuntimeError, ValueError, sqlite3.Error):
                 attachment = None
             content = quote_content_text(quote, None if attachment else '')
+        image_followup = False
+        if (allowed and not kind and not quote and not pat_event and msg.get('type') == '文本'
+                and (not mention_required or mention) and hasattr(self, 'recent_images')):
+            with self.followup_lock:
+                previous = self.recent_images.lookup((self.db.wxid, chat, sender), content)
+            if previous:
+                try:
+                    attachment = self.get_attachment(previous, 'image')
+                except (OSError, RuntimeError, ValueError):
+                    attachment = None
+                kind, image_followup = 'image', True
         payload = {'account_id': self.db.wxid, 'chat_id': chat, 'sender_id': sender, 'senderName': display,
                    'text': content, 'at_me': bool(mention),
                    'message_kind': 'pat' if pat_event else 'text' if msg.get('type') == '文本' else 'other',
-                   'attachment': attachment, 'attachment_only': bool(kind and not quote), 'attachment_kind': kind,
+                   'attachment': attachment, 'attachment_only': bool(kind and not quote and not image_followup), 'attachment_kind': kind,
                    'address_name': address_name,
                    'route_probe': route_probe,
                    'chat_title': self.display_name(chat),

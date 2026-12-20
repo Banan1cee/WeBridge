@@ -87,37 +87,61 @@ def chat_control_counts(hwnd, pid):
     return counts
 
 
-def uia_probe(handle, selected, directory=''):
-    """Inspect the exact Bridge HWND without focusing it or sending input."""
+def uia_probe(handle, selected, directory='', expected_pid=0):
+    """Inspect the bound HWND, or discover the selected account read-only when stopped."""
     import psutil
     import win32gui
     import win32process
-    from bridge import uia_boot
+    import uia_boot
+    from account_binding import database_owner, owned_windows
+    from wechat_accounts import normalize_db_root
+
+    if not account_directory({'wechatAccount': selected}):
+        return {'ok': False, 'detail': '请先在微信桥接页选择登录账号。'}
+    profile = Path(normalize_db_root(directory)) / selected if directory else None
+
+    def matches(pid):
+        try:
+            process = psutil.Process(pid)
+            if process.name().lower() not in {'weixin.exe', 'wechat.exe'}:
+                return False
+            match = database_owner(pid, profile)
+            if match is not None:
+                return match
+            owners = {parent.parent for file in process.open_files() for parent in Path(file.path).parents
+                      if parent.name.lower() == 'db_storage'}
+            if not owners:
+                return None
+            return len(owners) == 1 and (owners == {profile} if profile else next(iter(owners)).name == selected)
+        except (psutil.Error, OSError):
+            return None
 
     hwnd = int(handle)
+    if not hwnd:
+        windows, reason = owned_windows(uia_boot, matches)
+        if not windows:
+            return {'ok': False, 'detail': reason}
+        chosen = windows[0] if len(windows) == 1 else uia_boot.resolve_account_windows(windows)[0]
+        if chosen is None:
+            return {'ok': False, 'detail': '所选账号有多个候选窗口，无法唯一确认聊天主窗口。'}
+        hwnd, expected_pid = chosen
     if not hwnd or not win32gui.IsWindow(hwnd):
         return {'ok': False, 'detail': '锁定窗口已经关闭，请打开所选账号的微信主窗口。'}
     if ctypes.windll.user32.IsHungAppWindow(ctypes.c_void_p(hwnd)):
         return {'ok': False, 'detail': '微信主窗口无响应。微信恢复后可重新检查原生 UIA。'}
     pid = win32process.GetWindowThreadProcessId(hwnd)[1]
-    try:
-        process = psutil.Process(pid)
-        executable = process.name().lower()
-        from account_binding import database_owner
-        from wechat_accounts import normalize_db_root
-        profile = Path(normalize_db_root(directory)) / selected if directory else None
-        matched = database_owner(pid, profile)
-        if matched is None:
-            owners = {parent.parent for file in process.open_files() for parent in Path(file.path).parents
-                      if parent.name.lower() == 'db_storage'}
-            matched = len(owners) == 1 and (owners == {profile} if profile else next(iter(owners)).name == selected)
-    except psutil.AccessDenied:
-        return {'ok': False, 'detail': 'Windows 拒绝读取微信主进程的账号归属，发送尚不可用。请检查微信和 Webrige 是否由同一 Windows 用户以相同权限运行。'}
-    if executable not in {'weixin.exe', 'wechat.exe'} or not matched:
+    if expected_pid and pid != int(expected_pid):
+        return {'ok': False, 'detail': '微信窗口所属进程已改变，请重新检查。'}
+    if matches(pid) is not True:
         return {'ok': False, 'detail': '无法证明这个微信窗口属于所选账号。'}
     if not uia_boot.is_wechat_account_window(win32gui, hwnd) or win32process.GetWindowThreadProcessId(hwnd)[1] != pid:
         return {'ok': False, 'detail': '核验期间微信窗口已变化，请重新检查。'}
-    state = uia_boot.tree_state(hwnd, timeout=1.5, account_window=True, verified=True)
+    evidence = {}
+    state = uia_boot.tree_state(hwnd, timeout=1.5, account_window=True, verified=True, pid=pid, evidence=evidence)
+    if not win32gui.IsWindow(hwnd) or win32process.GetWindowThreadProcessId(hwnd)[1] != pid:
+        return {'ok': False, 'detail': '读取控件时微信窗口已经变化，请重新检查。'}
+    if state == 'login':
+        return {'ok': False, 'detail': '当前窗口是微信登录页，请登录所选账号并打开聊天主窗口。'}
     if state == 'shell':
         try:
             counts = chat_control_counts(hwnd, pid)
@@ -133,15 +157,26 @@ def uia_probe(handle, selected, directory=''):
         return {'ok': False, 'fallback': True, 'controls': counts, 'detail': detail + '桥接收到新消息时会重新检查，控件不可用时暂停发送。'}
     if state != 'ok':
         return {'ok': False, 'detail': '未能读取微信控件，请确认微信主窗口可用后重试。'}
-    return {'ok': True, 'detail': '已读到所选账号微信主窗口的原生会话列表或聊天输入框。'}
+    if evidence.get('chatEditor'):
+        detail = ('已读到所选账号的会话列表和聊天输入框。' if evidence.get('sessionList')
+                  else '已读到所选账号的聊天输入框，当前没有显示会话列表。')
+    elif evidence.get('sessionList'):
+        detail = '已读到所选账号的会话列表，未找到唯一的聊天输入框。请打开目标聊天后再检查。'
+    else:
+        detail = '已读到所选账号的聊天控件。'
+    return {'ok': True, 'detail': detail, **evidence}
 
 
 def run_uia(health, selected, directory=''):
-    if health.get('accountDir') != selected or not health.get('windowVerified'):
-        return {'ok': False, 'detail': '尚未核验所选账号的窗口，请打开该账号的微信主窗口并启动桥接。'}
+    if not account_directory({'wechatAccount': selected}):
+        return {'ok': False, 'detail': '请先在微信桥接页选择登录账号。'}
+    if health.get('windowVerified') and (health.get('accountDir') != selected or not health.get('windowHandle')):
+        return {'ok': False, 'detail': '当前桥接绑定的账号或窗口已改变，请刷新后重试。'}
+    bound = health.get('windowVerified') is True
     try:
         probe = _hidden([sys.executable, '-B', __file__, '--uia',
-                         str(health.get('windowHandle') or 0), selected, directory or ''], 12)
+                         str(health['windowHandle'] if bound else 0), selected, directory or '',
+                         str((health.get('wechatPid') or 0) if bound else 0)], 12)
         return json.loads(probe.stdout.splitlines()[-1])
     except (IndexError, OSError, ValueError, subprocess.SubprocessError):
         return {'ok': False, 'detail': 'UIA 检查失败或超时，请展开微信主窗口再试。'}
@@ -400,7 +435,8 @@ def export_logs(state, report, raw):
 if __name__ == '__main__':
     sys.stdout.reconfigure(encoding='utf-8')
     try:
-        print(json.dumps(uia_probe(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else ''), ensure_ascii=False))
+        print(json.dumps(uia_probe(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else '',
+                                  int(sys.argv[5]) if len(sys.argv) > 5 else 0), ensure_ascii=False))
     except Exception as error:
         print(json.dumps({'ok': False, 'detail': '无法读取所选窗口的 UIA 控件（' + type(error).__name__ + '）。'},
                          ensure_ascii=False))

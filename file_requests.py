@@ -7,10 +7,11 @@ import time
 import unicodedata
 from attachments import authorized_folder, library_entry, SHARED_TYPES
 
-SEND = re.compile(r'发(?:送给我|送|回来|回|给我|来|我|一下|一份|一遍|个|过来|下|份|到这里)|回传|传(?:给我|我|过来|一下)|给我(?:一份|个|那份|这份)|发(?=附件|文件)|\b(?:send|return)\b', re.I)
+SEND = re.compile(r'发(?:送给我|送|回来|回|给我|来|我|一下|一份|一遍|个|过来|出来|下|份|到这里)|回传|传(?:给我|我|过来|一下)|给我(?:一份|个|那份|这份)|发(?=附件|文件)|\b(?:send|return)\b', re.I)
 STOP = re.compile(r'不要|别发|别给|不用|不发|不能发|没让|先别|别传|别再|不需要|取消|算了|停止|为什么|怎么发|如何发|发不了|没发|发不出|(?:do not|don.t|cancel)\b', re.I)
 FORMAT = re.compile(r'(?:转换?[为成]?|改成|做成|导出(?:为|成)?|另存为|换成|试试|改用|换个)\s*(?:一个|一份)?\s*(pdf|word|docx)(?![a-z])', re.I)
 CONVERSION_PHRASE = re.compile(r'(?:然后|再)?\s*' + FORMAT.pattern + r'\s*(?:然后|后再|后|再)?', re.I)
+PHOTO_EDIT = re.compile(r'改成|改为|变成|做成|换成|换脸|换背景|美化|修图|修一下|抠图|重绘|画成|转绘|[Pp]成|[Pp]图|[Pp]一下')
 EDIT = re.compile(r'精简|翻译|润色|总结|提取|修改|删|加上|重写|分析|整理|摘要|压缩|合并|编辑|写一|生成|替换|做一|帮我写|缩写|改一下|截取|打包|优化|改稿|改好|改完|处理后')
 EXT = re.compile(r'(?<![a-z])(pdf|word|docx|pptx|xlsx|txt|md|csv|png|jpg|jpeg|webp)(?![a-z])', re.I)
 REFER = re.compile(r'这(?:个|一?份|张)|刚才|上(?:一)?份|那个|这份|那份|原件|原文件|它|再发一遍')

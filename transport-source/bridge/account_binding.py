@@ -5,6 +5,40 @@ import os
 from pathlib import Path
 
 
+def owned_windows(boot, matches):
+    """Use the same visible + hidden window selection for the bridge and UIA self-check."""
+    import win32gui
+    import win32process
+
+    handles = [w['hwnd'] for w in boot._iter_windows()
+               if w.get('process_name') in ('weixin.exe', 'wechat.exe')]
+    windows = boot.account_window_candidates(win32gui, win32process, handles)
+    owners = {}
+    result = []
+    login = False
+    for hwnd, pid in windows:
+        if not pid:
+            continue
+        if pid not in owners:
+            owners[pid] = matches(pid)
+        # A Qt LoginWindow has the same Win32 class and title as a real chat.
+        # A login and the actual main window can also share a process.
+        if boot.is_login_window(hwnd, pid) is True:
+            login = True
+            continue
+        if owners[pid] is True:
+            result.append((hwnd, pid))
+    if result:
+        return result, ''
+    if not windows:
+        return [], '没有找到微信主窗口。请打开已登录的电脑版微信。'
+    if any(value is None for value in owners.values()):
+        return [], '已找到微信窗口，暂时无法核验账号归属。请确认微信和 Webrige 的运行权限一致。'
+    if login:
+        return [], '检测到微信登录页，未找到所选账号的聊天主窗口。请登录所选账号。其他账号的窗口不会用于发送。'
+    return [], '当前微信窗口与所选账号不匹配。请检查登录账号和微信数据目录。'
+
+
 class _FileUsers(ctypes.Structure):
     _fields_ = [('count', ctypes.c_uint32), ('pids', ctypes.c_size_t * 256)]
 

@@ -8,31 +8,34 @@ _WRG_GUI_MUTEX_NAME = 'Local\\webrige_gui'
 
 def native_send_driver(uia):
     """Look up the known input field in the provider, scoped to this send."""
-    import uiautomation as auto
     from comtypes import COMError
-    from uiautomation.uiautomation import _AutomationClient
-    from wechatauto.uia_driver import CHAT_INPUT_AID, HISTORY_WINDOW_CLASSES
+    from chat_controls import control_kind, read_controls
+    from wechatauto.uia_driver import HISTORY_WINDOW_CLASSES
 
     driver = copy(uia)
     original = uia._chat_input
-    client = _AutomationClient.instance().IUIAutomation
-    condition = client.CreatePropertyCondition(auto.PropertyId.AutomationIdProperty, CHAT_INPUT_AID)
+    hwnd = getattr(uia, 'hwnd', None)
+    pid = getattr(uia, '_bound_pid', None)
 
     def chat_input(win=None):
         window = win or driver._win
-        if window is None or window.ClassName in HISTORY_WINDOW_CLASSES:
+        if (window is None or window.ClassName in HISTORY_WINDOW_CLASSES
+                or (hwnd and window.NativeWindowHandle != hwnd)
+                or (pid and window.ProcessId != pid)):
             return None
         try:
-            # TreeScope_Descendants. A client-side WalkControl crosses the
-            # process boundary once per node in the entire chat history.
-            element = window.Element.FindFirst(4, condition)
-            if element:
-                control = auto.Control.CreateControlFromElement(element)
-                if control.ControlType == auto.ControlType.EditControl:
-                    return control
-        except (COMError, OSError, AttributeError):
-            pass
-        return original(window)
+            editor, _ = read_controls(window, editor_only=True)
+            return editor
+        except (AttributeError, NotImplementedError):
+            # Compatibility with wrappers without FindAll. The vendor's
+            # structural fallback can return an unrelated generic Edit.
+            control = original(window)
+            if (control is not None and control.ProcessId == window.ProcessId
+                    and control_kind(control) == 'editor'):
+                return control
+        except (COMError, OSError):
+            return None
+        return None
 
     driver._chat_input = chat_input
     def no_context_menu():
@@ -232,6 +235,8 @@ class SenderMixin:
             attempts = 4 if refresh else 1
             for attempt in range(attempts):
                 with self.gui_lock:
+                    if getattr(G, 'WEBRIGE_NATIVE_UIA', False):
+                        self.UIA_CACHE['u'] = u = None
                     fresh = self.gui._get_uia(refresh=refresh) if self.gui is not None else None
                     if refresh or fresh is not None or getattr(G, 'WEBRIGE_NATIVE_UIA', False):
                         u = fresh

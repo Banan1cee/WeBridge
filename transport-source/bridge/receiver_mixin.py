@@ -469,8 +469,12 @@ class ReceiverMixin:
         row = rows[0]
         return self.describe_image({'username': username, 'local_id': row['local_id'], 'shard': row['shard']})
 
-    def image_ui_fallback(self, msg):
+    def image_ui_fallback(self, msg, *, original_deadline=None):
         """核实当前账号后，在限时子进程内读取目标消息的微信预览。"""
+        import time
+        original = original_deadline is not None
+        if original and original_deadline - time.monotonic() < 0.7:
+            return b''
         account = self.ACCOUNT
         hwnd = int(account.get('hwnd') or 0)
         if not hwnd or not account.get('verified'):
@@ -510,11 +514,11 @@ class ReceiverMixin:
                 return b''
 
             # 先占发送锁再占界面锁，与朋友圈/发送一致。子进程退出后立即释放。
-            if not self.send_lock.acquire(timeout=1.0):
+            if not self.send_lock.acquire(timeout=0.0 if original else 1.0):
                 G.log('图片预览兜底跳过 reason=send_busy')
                 return b''
             try:
-                if not self.gui_lock.acquire(timeout=1.0):
+                if not self.gui_lock.acquire(timeout=0.0 if original else 1.0):
                     G.log('图片预览兜底跳过 reason=gui_busy')
                     return b''
                 try:
@@ -522,7 +526,14 @@ class ReceiverMixin:
                     if reason:
                         G.log('图片预览兜底跳过 reason=%s' % reason)
                         return b''
-                    raw = read_image_via_ui(request, G.log)
+                    if original:
+                        remaining = min(1.2, original_deadline - time.monotonic() - 0.18)
+                        if remaining < 0.6:
+                            return b''
+                        request['original_deadline'] = time.monotonic() + remaining - 0.16
+                        raw = read_image_via_ui(request, G.log, timeout=remaining)
+                    else:
+                        raw = read_image_via_ui(request, G.log)
                     if raw and not account_matches():
                         G.log('图片预览兜底丢弃 reason=account_changed')
                         return b''

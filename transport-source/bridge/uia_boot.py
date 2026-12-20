@@ -205,7 +205,7 @@ def _iter_windows() -> List[dict]:
                 name = psutil.Process(pid).name().lower()
             except Exception:
                 return True
-            if not name.startswith("weixin"):
+            if not name.startswith("weixin") and name != 'wechat.exe':
                 return True
             rect = win32gui.GetWindowRect(h)
             area = max(0, rect[2] - rect[0]) * max(0, rect[3] - rect[1])
@@ -310,15 +310,29 @@ def _ensure_com() -> bool:
     return True
 
 # ── 判据 ───────────────────────────────────────────────────────────
+def is_login_window(hwnd, pid):
+    """Inspect only the root class. Missing accessibility data is not a login page."""
+    try:
+        import win32process
+        import uiautomation as auto
+        if not pid or not _ensure_com() or win32process.GetWindowThreadProcessId(hwnd)[1] != pid:
+            return None
+        root = auto.ControlFromHandle(hwnd)
+        if not root or root.NativeWindowHandle != hwnd or root.ProcessId != pid:
+            return None
+        return (root.ClassName or '').casefold().endswith('loginwindow')
+    except Exception:
+        return None
+
+
 def chat_control(control):
     """For an already verified HWND, narrow WeChat layouts may expose only the editor."""
-    if control.ClassName in SESSION_MARKERS:
-        return True
-    parts = (control.AutomationId or '').casefold().split('.')
-    return 'session_list' in parts or ('chat_input_field' in parts and control.ControlTypeName == 'EditControl')
+    from chat_controls import control_kind
+    return bool(control_kind(control))
 
 
-def tree_state(hwnd: int, timeout: float = 1.0, max_nodes: int = 1200, *, account_window=False, verified=False) -> str:
+def tree_state(hwnd: int, timeout: float = 1.0, max_nodes: int = 1200, *, account_window=False,
+               verified=False, root=None, pid=None, evidence=None) -> str:
     """看控件树到底物化了没有：'ok' / 'shell' / 'unreachable'。
 
     账号择窗只接受指定句柄自己的会话列表，通用表格不能证明这是聊天主窗。
@@ -330,7 +344,7 @@ def tree_state(hwnd: int, timeout: float = 1.0, max_nodes: int = 1200, *, accoun
     if not _ensure_com():
         return "unreachable"
     deadline = time.monotonic() + max(0.2, timeout)
-    while True:
+    while root is None:
         try:
             root = auto.ControlFromHandle(hwnd)
         except Exception:
@@ -344,7 +358,7 @@ def tree_state(hwnd: int, timeout: float = 1.0, max_nodes: int = 1200, *, accoun
     markers = TREE_MARKERS
     if account_window:
         try:
-            if int(root.NativeWindowHandle or 0) != hwnd:
+            if int(root.NativeWindowHandle or 0) != hwnd or (pid and int(root.ProcessId or 0) != pid):
                 return "unreachable"
             if (root.ClassName or "").casefold().endswith("loginwindow"):
                 return "login"
@@ -355,14 +369,18 @@ def tree_state(hwnd: int, timeout: float = 1.0, max_nodes: int = 1200, *, accoun
             # First try the same native query as the sender. Walking message
             # history over COM can exhaust the heartbeat before reaching the editor.
             try:
-                from uiautomation.uiautomation import _AutomationClient
-                client = _AutomationClient.instance().IUIAutomation
-                condition = client.CreatePropertyCondition(auto.PropertyId.AutomationIdProperty, 'chat_input_field')
-                element = root.Element.FindFirst(4, condition)
-                if element and chat_control(auto.Control.CreateControlFromElement(element)):
+                from chat_controls import read_controls
+                editor, sessions = read_controls(root)
+                if evidence is not None:
+                    evidence.update(chatEditor=editor is not None, sessionList=sessions)
+                if editor is not None or sessions:
                     return 'ok'
-            except Exception:
+                return 'shell'
+            except (ImportError, AttributeError, NotImplementedError):
                 pass
+            except Exception:
+                # A disconnected provider cannot be repaired by walking old children.
+                return 'unreachable'
 
     seen = 0
     from collections import deque
@@ -380,7 +398,7 @@ def tree_state(hwnd: int, timeout: float = 1.0, max_nodes: int = 1200, *, accoun
             if account_window and time.monotonic() >= deadline:
                 return "unreachable"
             try:
-                if account_window and verified and chat_control(k):
+                if account_window and verified and (not pid or k.ProcessId == pid) and chat_control(k):
                     return "ok"
                 cn = getattr(k, "ClassName", "") or ""
             except Exception:
@@ -416,7 +434,7 @@ def resolve_account_windows(candidates):
             row["root_owner"] = win32gui.GetAncestor(hwnd, 3)  # GA_ROOTOWNER
         except Exception:
             pass
-        row["tree"] = tree_state(hwnd, timeout=0.5, max_nodes=500, account_window=True)
+        row["tree"] = tree_state(hwnd, timeout=0.5, max_nodes=500, account_window=True, verified=True, pid=pid)
         try:
             if win32process.GetWindowThreadProcessId(hwnd)[1] != pid:
                 row["tree"] = "changed"

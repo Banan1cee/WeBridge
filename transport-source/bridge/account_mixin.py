@@ -297,24 +297,16 @@ class AccountMixin:
         import win32process
         from wechatauto.uia_driver import WeChatUIA
         selected = bool(getattr(self, 'acct', ''))
+        if self.foreground_is_moments():
+            # 切换朋友圈不代表账号失效，不在此时物化隐藏主窗的控件树。
+            return None, [], []
+        if getattr(G, 'WEBRIGE_NATIVE_UIA', False) and selected:
+            from account_binding import owned_windows
+            matched, self._account_probe_reason = owned_windows(G.uia_boot, self._window_account_matches)
+            return None, [], matched
         if not selected:
             self.ensure_uia_ready()
         probe = WeChatUIA()
-        if self.foreground_is_moments():
-            # 切换朋友圈不代表账号失效，不在此时物化隐藏主窗的控件树。
-            return probe, [], []
-        if getattr(G, 'WEBRIGE_NATIVE_UIA', False) and selected:
-            candidates = [window['hwnd'] for window in G.uia_boot._iter_windows()
-                          if window.get('process_name') == 'weixin.exe']
-            windows = G.uia_boot.account_window_candidates(win32gui, win32process, candidates)
-            owners = {pid: self._window_account_matches(pid) for _, pid in windows if pid}
-            matched = [(hwnd, pid) for hwnd, pid in windows if owners.get(pid) is True]
-            self._account_probe_reason = ''
-            if windows and not matched:
-                self._account_probe_reason = ('已发现微信主窗口，但无法读取账号归属。请检查微信与桥接的运行权限。'
-                                              if not owners or None in owners.values() else
-                                              '已发现微信主窗口，但所选账号的数据库与窗口进程不匹配。请核对账号和微信数据目录。')
-            return probe, [], matched
         out = []
         try:
             hwnds = list(probe._wechat_hwnds() or ())
@@ -474,7 +466,9 @@ class AccountMixin:
                     pid = win32process.GetWindowThreadProcessId(G.WINDOW_HWND)[1]
                     # 自动选号时也要证明窗口确实持有当前账号的数据库；
                     # 否则库是 A 号、windowHwnd 指向 B 号会把发送串到 B。
-                    if self._window_account_matches(pid) is True:
+                    if (self._window_account_matches(pid) is True
+                            and G.uia_boot.is_wechat_account_window(win32gui, G.WINDOW_HWND)
+                            and G.uia_boot.is_login_window(G.WINDOW_HWND, pid) is not True):
                         self.ACCOUNT.update(hwnd=G.WINDOW_HWND, pid=pid, verified=True, label='hwnd=%s（配置）' % G.WINDOW_HWND, why='config.wechat.windowHwnd')
                         self.rebind_uia(G.WINDOW_HWND)
                         if not quiet:

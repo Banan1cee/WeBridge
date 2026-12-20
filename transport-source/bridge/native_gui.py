@@ -163,10 +163,10 @@ class NativeWeChatGUI(WeChatGUI):
     def _get_uia(self, refresh=False):
         # A new chat event can replace the Qt provider under the same HWND.
         # Never cache a miss or reuse the previous provider across deliveries.
-        import uiautomation as auto
         import win32process
 
         self._uia = None
+        self.last_uia_state = 'unreachable'
         hwnd, pid = self.main_hwnd, self.pid
 
         def bound():
@@ -176,26 +176,39 @@ class NativeWeChatGUI(WeChatGUI):
         try:
             if not bound():
                 return None
-            state = uia_boot.tree_state(hwnd, timeout=0.85, account_window=True, verified=True)
+            driver = WeChatUIA(hwnd=hwnd)
+
+            def read_current():
+                # WeChatAuto's direct HWND anchor. The object checked here is
+                # also the one passed to current_chat and the foreground sender.
+                root = driver._anchor(hwnd)
+                if (not root or int(root.NativeWindowHandle or 0) != hwnd
+                        or int(root.ProcessId or 0) != pid or not bound()):
+                    return 'unreachable', None
+                state = uia_boot.tree_state(hwnd, timeout=0.85, account_window=True,
+                                            verified=True, root=root, pid=pid)
+                return state, root
+
+            state, root = read_current()
             self.last_uia_state = state
             if state != 'ok':
-                if not refresh or state != 'shell':
+                if not refresh or state != 'shell' or not bound():
                     return None
                 last = getattr(self, '_last_provider_request', None)
                 if last and last[:2] == (hwnd, pid) and time.monotonic() - last[2] < 3:
                     return None
                 self._last_provider_request = (hwnd, pid, time.monotonic())
-                if not wait_for_provider(hwnd, bound):
+                if not wait_for_provider(hwnd, bound) or not bound():
                     return None
-                self.last_uia_state = 'ok'
-            driver = WeChatUIA(hwnd=hwnd)
-            root = auto.ControlFromHandle(hwnd)
-            if not root or int(root.NativeWindowHandle) != hwnd or not bound():
+                state, root = read_current()
+                self.last_uia_state = state
+            if state != 'ok' or not bound():
                 return None
             driver._win = root
             self._uia = driver
             return driver
         except Exception as exc:
+            self.last_uia_state = 'unreachable'
             import engine
             engine.log_throttled('native-uia-refresh', '微信原生控件刷新失败：' + type(exc).__name__, ttl=30)
             return None

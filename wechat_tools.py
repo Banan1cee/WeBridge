@@ -55,7 +55,7 @@ def scope_tools(scope):
 
 def handle(method, params, environment=None):
     if method == 'initialize':
-        return {'protocolVersion': '2024-11-05', 'serverInfo': {'name': 'webrige-wechat', 'version': '1.1.9'},
+        return {'protocolVersion': '2024-11-05', 'serverInfo': {'name': 'webrige-wechat', 'version': '1.2.0'},
                 'capabilities': {'tools': {}}}
     if method == 'ping':
         return {}

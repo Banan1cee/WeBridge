@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -15,7 +16,7 @@ MAX_HISTORY = 120
 MAX_REQUEST_BYTES = 128 * 1024
 FAILURES = (
     '', 'internal_error', 'wechat_not_foreground', 'conversation_mismatch',
-    'message_not_aligned', 'preview_not_opened', 'preview_changed', 'capture_unavailable',
+    'message_not_aligned', 'preview_not_opened', 'preview_changed', 'capture_unavailable', 'original_unavailable',
 )
 
 
@@ -71,7 +72,34 @@ def _visible_previews(win, process, main, pid):
     return handles
 
 
-def capture_preview_image(request, *, win, process, uia, locator, inp, grab, pause=time.sleep):
+def invoke_original(root, pid, active, deadline, pause=time.sleep):
+    """Only invoke a uniquely labelled download button, never a zoom toggle."""
+    label = re.compile(r'(?:查看原图|查看原圖|下载原图|下載原圖|View Original|Download Original)'
+                       r'(?:\s*[(（]?\s*\d+(?:\.\d+)?\s*[KMG]?B\s*[)）]?)?', re.I)
+    while time.monotonic() < deadline and active():
+        controls = [root]
+        matches = []
+        for node in controls:
+            if len(controls) > 160 or time.monotonic() >= deadline:
+                return False
+            if node.ProcessId != pid:
+                continue
+            if (node.ControlTypeName == 'ButtonControl' and node.IsEnabled and not node.IsOffscreen
+                    and label.fullmatch((node.Name or '').strip())):
+                matches.append(node)
+            controls.extend(node.GetChildren())
+        if matches:
+            if len(matches) != 1:
+                return False
+            action = matches[0].GetInvokePattern()
+            if action and active() and time.monotonic() < deadline:
+                return action.Invoke() is not False
+            return False
+        pause(0.04)
+    return False
+
+
+def capture_preview_image(request, *, win, process, uia, locator, inp, grab, pause=time.sleep, control=None):
     main, pid = request['hwnd'], request['pid']
     if (not win.IsWindow(main) or not win.IsWindowVisible(main) or win.IsIconic(main)
             or process.GetWindowThreadProcessId(main)[1] != pid or win.GetForegroundWindow() != main):
@@ -88,6 +116,9 @@ def capture_preview_image(request, *, win, process, uia, locator, inp, grab, pau
         raise PreviewUnavailable('message_not_aligned')
 
     before = _visible_previews(win, process, main, pid)
+    deadline = request.get('original_deadline')
+    if deadline and before:
+        raise PreviewUnavailable('preview_changed')
     preview = None
     clicked = False
 
@@ -110,6 +141,8 @@ def capture_preview_image(request, *, win, process, uia, locator, inp, grab, pau
         xs = [x for x in locator._bubble_click_xs(initial, request['is_self'])
               if initial.left <= x < initial.right and (x > midpoint) == request['is_self']][:2]
         for x in xs:
+            if deadline and (clicked or time.monotonic() + 0.25 >= deadline):
+                break
             candidate = fresh_preview()
             if candidate:
                 if not clicked:
@@ -131,14 +164,22 @@ def capture_preview_image(request, *, win, process, uia, locator, inp, grab, pau
             inp.real_click(x, y)
             clicked = True
             for _ in range(12):
-                pause(0.12)
+                pause(0.04 if deadline else 0.12)
                 preview = fresh_preview()
-                if preview:
+                if preview or (deadline and time.monotonic() >= deadline):
                     break
             if preview:
                 break
         if not preview:
             raise PreviewUnavailable('preview_not_opened')
+
+        if deadline:
+            def active():
+                return fresh_preview() == preview and win.GetForegroundWindow() == preview
+            if active() and invoke_original(control(preview), pid, active, deadline, pause):
+                pause(0.06)
+                return b'original-requested'
+            raise PreviewUnavailable('original_unavailable')
 
         # 通过窗口句柄获取画面，避免把聊天列表或遮挡预览的窗口送去识图。
         pause(0.4)
@@ -190,6 +231,11 @@ def read_image_via_ui(request, log, *, timeout=CAPTURE_TIMEOUT, run=None):
         log('图片预览兜底未取到图 reason=%s code=%s' % (reason, code))
         return b''
     data = result.stdout
+    if request.get('original_deadline'):
+        if data == b'original-requested':
+            log('[image] original_requested')
+            return data
+        return b''
     if not data.startswith(b'\xff\xd8\xff') or len(data) > MAX_IMAGE_BYTES:
         log('图片预览兜底未取到图 reason=invalid_capture')
         return b''
@@ -226,7 +272,7 @@ def _worker():
             uia._win = root
             data = capture_preview_image(
                 request, win=win, process=process, uia=uia, locator=MediaDownloader(None),
-                inp=WinInput(), grab=ImageGrab.grab,
+                inp=WinInput(), grab=ImageGrab.grab, control=auto.ControlFromHandle,
             )
         output.write(data)
         output.flush()

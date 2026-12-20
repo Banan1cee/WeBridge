@@ -415,9 +415,15 @@ class LoopMixin:
                         native_window, native_state = window, None
                     if not busy and window[0] and G.uia_boot is not None:
                         try:
-                            native_state = G.uia_boot.tree_state(window[0], timeout=1.5, account_window=True, verified=True)
+                            native_state = G.uia_boot.tree_state(window[0], timeout=1.5, account_window=True,
+                                                                 verified=True, pid=window[1])
                         except Exception:
                             native_state = 'unreachable'
+                        if native_state == 'login':
+                            with self.account_lock:
+                                if window == (self.ACCOUNT.get('hwnd'), self.ACCOUNT.get('pid')):
+                                    self.ACCOUNT.update(hwnd=0, pid=0, verified=False, why='微信窗口已返回登录页')
+                                    native_window = (0, 0)
                     uia_now = native_state == 'ok'
                 elif self.foreground_is_moments():
                     uia_now = self.UIA_CACHE.get('u') is not None

@@ -306,16 +306,19 @@ class WeChatSendVerification(unittest.TestCase):
             native = import_module('native_gui')
             gui = native.NativeWeChatGUI.__new__(native.NativeWeChatGUI)
             gui.main_hwnd, gui.pid, gui._uia = 42, 17, Mock()
-            root = Mock(NativeWindowHandle=42)
+            root = Mock(NativeWindowHandle=42, ProcessId=17)
+            anchor = Mock(return_value=root)
             with patch.object(win32process, 'GetWindowThreadProcessId', return_value=(1, 17)) as pid, \
-                 patch.object(native.uia_boot, 'tree_state', side_effect=['shell', 'ok', 'ok', 'ok']), \
-                 patch.object(auto, 'ControlFromHandle', return_value=root) as handle, \
-                 patch.object(native, 'WeChatUIA', side_effect=lambda hwnd: Mock(hwnd=hwnd)):
+                 patch.object(native.uia_boot, 'tree_state', side_effect=['shell', 'ok', 'ok', 'ok']) as inspect, \
+                 patch.object(auto, 'ControlFromHandle') as handle, \
+                 patch.object(native, 'WeChatUIA', side_effect=lambda hwnd: Mock(hwnd=hwnd, _anchor=anchor)):
                 self.assertIsNone(gui._get_uia())
                 self.assertIsNone(gui._uia)
-                handle.assert_not_called()
+                anchor.assert_called_once_with(42)
                 uia = gui._get_uia()
                 self.assertIs(uia._win, root)
+                self.assertIs(inspect.call_args.kwargs['root'], uia._win)
+                handle.assert_not_called()
                 self.assertIsNot(gui._get_uia(), uia)
                 pid.side_effect = [(1, 17), (1, 19)]
                 self.assertIsNone(gui._get_uia())
@@ -335,8 +338,8 @@ class WeChatSendVerification(unittest.TestCase):
             with patch.object(win32process, 'GetWindowThreadProcessId', return_value=(1,17)) as pid, \
                     patch.object(native.uia_boot, 'tree_state', return_value='shell'), \
                     patch.object(native, 'wait_for_provider', return_value=False) as provider, \
-                    patch.object(auto, 'ControlFromHandle', return_value=Mock(NativeWindowHandle=42)), \
-                    patch.object(native, 'WeChatUIA', side_effect=lambda hwnd: Mock(hwnd=hwnd)):
+                    patch.object(native, 'WeChatUIA') as driver:
+                driver.return_value._anchor.return_value = Mock(NativeWindowHandle=42, ProcessId=17)
                 self.assertIsNone(gui._get_uia(refresh=True))
                 self.assertIsNone(gui._get_uia(refresh=True))
                 provider.assert_called_once()
@@ -582,18 +585,180 @@ class WeChatSendVerification(unittest.TestCase):
         bridge = str(ROOT / 'transport-source/bridge')
         with patch.object(sys, 'path', [bridge, *sys.path]), patch.dict(sys.modules, {'engine': Mock()}):
             sender = import_module('sender_mixin')
-            first, second = Mock(ClassName='main'), Mock(ClassName='main')
-            second.Element.FindFirst.return_value = None
-            editor = Mock(ControlType=auto.ControlType.EditControl)
-            upstream = SimpleNamespace(_win=first, _chat_input=Mock())
+            first, second = Mock(ClassName='main', ProcessId=17), Mock(ClassName='main', ProcessId=17)
+            first.Element.FindAll.return_value.Length = 1
+            second.Element.FindAll.side_effect = NotImplementedError()
+            editor = Mock(ProcessId=17, ClassName='Edit', ControlTypeName='EditControl',
+                          AutomationId='MainView.chat_input_field')
+            upstream = SimpleNamespace(_win=first, _chat_input=Mock(return_value=editor))
             with patch.object(_AutomationClient, 'instance'), patch.object(auto.Control, 'CreateControlFromElement', return_value=editor):
                 driver = sender.native_send_driver(upstream)
                 self.assertIs(driver._chat_input(), editor)
                 upstream._chat_input.assert_not_called()
                 driver._win = second
-                driver._chat_input()
+                self.assertIs(driver._chat_input(), editor)
                 upstream._chat_input.assert_called_once_with(second)
+                editor.AutomationId = 'search_field'
+                self.assertIsNone(driver._chat_input())
                 self.assertIs(upstream._win, first)
+
+    def test_direct_uia_query_matches_dotted_editor_and_session_without_history_walk(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        import uiautomation as auto
+        from uiautomation.uiautomation import _AutomationClient
+        import uia_boot
+        from chat_controls import read_controls
+
+        root = Mock(NativeWindowHandle=42, ProcessId=12, ClassName='mmui::MainWindow')
+        root.Element.FindFirst.return_value = None
+        def element(aid, name='EditControl', pid=12):
+            return SimpleNamespace(ProcessId=pid, ClassName='Qt', AutomationId=aid, ControlTypeName=name)
+        def inspect(*controls, pid=12):
+            root.Element.FindAll.return_value = SimpleNamespace(Length=len(controls), GetElement=controls.__getitem__)
+            return uia_boot.tree_state(42, account_window=True, verified=True, pid=pid, root=root)
+        editor = element('MainView.room.chat_input_field')
+        search = element('MainView.search')
+        with patch.object(_AutomationClient, 'instance'), patch.object(auto.Control, 'CreateControlFromElement',
+                side_effect=lambda e: e), patch.object(uia_boot, '_ensure_com', return_value=True):
+            self.assertEqual(inspect(search, editor), 'ok')
+            self.assertIs(read_controls(root, editor_only=True)[0], editor)
+            self.assertEqual(inspect(element('MainView.session_list', 'ListControl')), 'ok')
+            self.assertIsNone(read_controls(root, editor_only=True)[0])
+            self.assertEqual(inspect(search, element('chat_input_field', pid=90)), 'shell')
+            self.assertEqual(inspect(editor, element('chat_input_field')), 'shell')
+            self.assertEqual(inspect(editor, pid=19), 'unreachable')
+            root.ClassName = 'mmui::LoginWindow'
+            self.assertEqual(inspect(editor), 'login')
+            root.GetChildren.assert_not_called()
+
+    def test_cached_window_and_editor_are_never_reused_if_reacquisition_fails(self):
+        from importlib import import_module
+        from unittest.mock import Mock
+        import win32process
+        bridge = str(ROOT / 'transport-source/bridge')
+        with patch.object(sys, 'path', [bridge, *sys.path]), patch.dict(sys.modules, {'engine': Mock()}):
+            native = import_module('native_gui')
+            gui = native.NativeWeChatGUI.__new__(native.NativeWeChatGUI)
+            gui.main_hwnd, gui.pid = 42, 17
+            root = Mock(NativeWindowHandle=42, ProcessId=17)
+            with patch.object(win32process, 'GetWindowThreadProcessId',return_value=(1,17)), \
+                    patch.object(native.uia_boot, 'tree_state',return_value='ok') as check, \
+                    patch.object(native, 'WeChatUIA') as driver:
+                anchor = driver.return_value._anchor
+                anchor.side_effect = [root, None, OSError(), Mock(NativeWindowHandle=42,ProcessId=18),
+                                      Mock(NativeWindowHandle=43,ProcessId=17)]
+                self.assertIs(gui._get_uia()._win, root)
+                for _ in range(4):
+                    gui._uia = Mock()
+                    self.assertIsNone(gui._get_uia(refresh=True))
+                    self.assertIsNone(gui._uia)
+                check.assert_called_once()
+
+    def test_visible_login_and_another_hidden_account_cannot_claim_the_selected_account(self):
+        from account_binding import owned_windows
+        from unittest.mock import Mock
+        boot = Mock()
+        boot._iter_windows.return_value = [dict(hwnd=1,process_name='weixin.exe',foreground=True),
+                                           dict(hwnd=2,process_name='weixin.exe',foreground=False)]
+        boot.account_window_candidates.return_value = [(1,100),(2,200)]
+        boot.is_login_window.side_effect = lambda h,p: h==1
+        results, why = owned_windows(boot, lambda p: False)
+        self.assertEqual(results, [])
+        self.assertIn('登录页', why)
+        self.assertEqual(owned_windows(boot, lambda p: p==200), ([(2,200)], ''))
+        boot.account_window_candidates.return_value = [(1,200),(2,200)]
+        match = Mock(return_value=True)
+        self.assertEqual(owned_windows(boot, match), ([(2,200)], ''))
+        match.assert_called_once_with(200)
+        self.assertIn('无法核验', owned_windows(boot, lambda p: None)[1])
+
+    def test_uia_check_can_run_without_a_bridge_and_does_not_follow_another_account(self):
+        import diagnostics
+        from types import SimpleNamespace
+        with patch.object(diagnostics, '_hidden', return_value=SimpleNamespace(stdout='{"ok":true}')) as run:
+            self.assertTrue(diagnostics.run_uia({}, 'test')['ok'])
+            self.assertEqual(run.call_args.args[0][-4:], ['0', 'test', '', '0'])
+            health = {'windowVerified':True,'windowHandle':42,'accountDir':'test','wechatPid':17}
+            self.assertTrue(diagnostics.run_uia(health, 'test')['ok'])
+            self.assertEqual(run.call_args.args[0][-4:], ['42', 'test', '', '17'])
+            self.assertFalse(diagnostics.run_uia(health,'other')['ok'])
+            self.assertFalse(diagnostics.run_uia({},'')['ok'])
+            self.assertEqual(run.call_count, 2)
+
+    def test_standalone_probe_distinguishes_list_from_editor_and_rejects_replaced_hwnd(self):
+        from types import SimpleNamespace
+        import diagnostics
+        import uia_boot, win32gui, win32process, psutil, ctypes
+        from unittest.mock import Mock
+        import uiautomation as auto
+        from uiautomation.uiautomation import _AutomationClient
+
+        root = Mock(NativeWindowHandle=42, ProcessId=17, ClassName='mmui::MainWindow')
+        def evidence(controls):
+            root.Element.FindAll.return_value = SimpleNamespace(Length=len(controls), GetElement=controls.__getitem__)
+            return diagnostics.uia_probe(0, 'test')
+        sessions = SimpleNamespace(ProcessId=17, ClassName='mmui::ChatSessionList')
+        editor = SimpleNamespace(ProcessId=17, ClassName='TextEdit', ControlTypeName='EditControl',
+                                 AutomationId='chat_input_field')
+        with patch('account_binding.owned_windows',return_value=([(42,17)], '')), \
+                patch('account_binding.database_owner', return_value=True), \
+                patch.object(psutil,'Process') as process, \
+                patch.object(win32gui, 'IsWindow', return_value=True), \
+                patch.object(win32process,'GetWindowThreadProcessId', return_value=(1,17)) as pid, \
+                patch.object(ctypes.windll.user32, 'IsHungAppWindow',return_value=False), \
+                patch.object(uia_boot,'_ensure_com',return_value=True), \
+                patch.object(uia_boot,'is_wechat_account_window',return_value=True), \
+                patch.object(_AutomationClient,'instance'), \
+                patch.object(auto,'ControlFromHandle',return_value=root), \
+                patch.object(auto.Control,'CreateControlFromElement',side_effect=lambda c:c):
+            process.return_value.name.return_value = 'Weixin.exe'
+            result = evidence([sessions])
+            self.assertTrue(result['sessionList'])
+            self.assertFalse(result['chatEditor'])
+            self.assertIn('未找到唯一', result['detail'])
+            result = evidence([editor])
+            self.assertTrue(result['chatEditor'])
+            self.assertFalse(result['sessionList'])
+            self.assertEqual(evidence([editor,sessions])['ok'],True)
+            pid.side_effect = [(1,17),(1,17),(1,55)]
+            self.assertFalse(evidence([editor,sessions])['ok'])
+
+    def test_direct_reader_sends_only_the_current_anchor_to_the_chat_driver(self):
+        from importlib import import_module
+        from unittest.mock import Mock
+        from types import SimpleNamespace
+        import uiautomation as auto
+        from uiautomation.uiautomation import _AutomationClient
+        import win32process
+        import uia_boot
+        bridge = str(ROOT / 'transport-source/bridge')
+        with patch.object(sys,'path',[bridge,*sys.path]), patch.dict(sys.modules,{'engine':Mock()}):
+            native = import_module('native_gui')
+            sender = import_module('sender_mixin')
+            gui = native.NativeWeChatGUI.__new__(native.NativeWeChatGUI)
+            gui.main_hwnd, gui.pid = 42,17
+            root = Mock(NativeWindowHandle=42, ProcessId=17, ClassName='mmui::MainWindow')
+            editor = SimpleNamespace(ProcessId=17, ClassName='Qt', ControlTypeName='EditControl',
+                                     AutomationId='MainView.chat_input_field', Name='测试会话')
+            root.Element.FindAll.return_value = SimpleNamespace(Length=1, GetElement=lambda _:editor)
+            with patch.object(win32process,'GetWindowThreadProcessId',return_value=(1,17)), \
+                    patch.object(native.WeChatUIA,'_pid_from_hwnd',return_value=17), \
+                    patch.object(auto,'InitializeUIAutomationInCurrentThread'), \
+                    patch.object(auto,'SetGlobalSearchTimeout'), \
+                    patch.object(uia_boot,'_ensure_com',return_value=True), \
+                    patch.object(auto, 'ControlFromHandle', return_value=root) as anchor, \
+                    patch.object(auto.Control,'CreateControlFromElement',side_effect=lambda c:c), \
+                    patch.object(_AutomationClient,'instance'):
+                provider = gui._get_uia(refresh=True)
+                self.assertIsNotNone(provider)
+                driver = sender.native_send_driver(provider)
+                self.assertIs(driver._chat_input(), editor)
+                anchor.assert_called_once_with(42)
+                root.Element.FindAll.side_effect = OSError('control expired')
+                self.assertIsNone(driver._chat_input())
+                self.assertIsNone(gui._get_uia(refresh=True))
+                self.assertIsNone(gui._uia)
 
     def test_native_file_delivery_waits_for_controls_and_never_replays_a_paste(self):
         from contextlib import nullcontext
@@ -1055,6 +1220,114 @@ class SessionBindingVerification(unittest.TestCase):
         with patch('desktop_client.time.sleep'):
             self.assertEqual(panel.restore_session(record, lambda _: False), record)
         selection.Select.assert_called_once()
+
+
+class ChatImageVerification(unittest.TestCase):
+    def setUp(self):
+        from PIL import Image
+        self.tmp = tempfile.TemporaryDirectory(dir=ROOT)
+        self.addCleanup(self.tmp.cleanup)
+        self.folder = Path(self.tmp.name)
+        with patch.object(sys, 'path', [str(ROOT / 'transport-source/bridge'), *sys.path]):
+            import chat_images
+            import image_ui_fallback
+        self.images, self.ui = chat_images, image_ui_fallback
+        self.thumb = self.folder / 'image_thumb.jpg'
+        self.standard = self.folder / 'image.jpg'
+        self.original = self.folder / 'image_h.png'
+        for file, size in [(self.thumb, (96, 210)), (self.standard, (720, 1560)), (self.original, (1280, 2782))]:
+            Image.new('RGB', size, 'red').save(file)
+        self.now = 0
+        self.logs = []
+
+    def select(self, fetch, request=None, budget=2, prefer=False):
+        def wait(seconds):
+            self.now += seconds
+        return self.images.select_image(fetch, self.folder, self.now + budget, request, self.logs.append,
+                                        prefer_original=prefer, clock=lambda: self.now, sleep=wait)
+
+    def test_original_and_standard_have_no_forced_delay(self):
+        for file in (self.original, self.standard):
+            before = file.read_bytes()
+            self.assertEqual(self.select(lambda: file, lambda _: self.fail('unexpected UI')), (str(file), ''))
+            self.assertEqual(self.now, 0)
+            self.assertEqual(file.read_bytes(), before)
+        self.assertIn('source=original pixels=1280x2782', self.logs[0])
+        self.assertIn('source=standard', self.logs[1])
+        self.assertNotIn(str(self.folder), str(self.logs))
+
+    def test_thumbnail_never_wins_the_race(self):
+        def delayed():
+            return self.original if self.now >= 0.2 else self.thumb
+        self.assertEqual(self.select(delayed), (str(self.original), ''))
+        self.assertLess(self.now, 0.4)
+        self.standard.write_bytes(self.thumb.read_bytes())
+        self.assertIsNone(self.select(lambda: self.standard, budget=0))
+        self.now = 0
+        self.assertIsNone(self.select(lambda: self.thumb))
+        self.assertAlmostEqual(self.now, 2)
+
+    def test_upgrade_requests_once_and_rereads_local_image(self):
+        from unittest.mock import Mock
+        request = Mock(return_value=True)
+        self.assertEqual(self.select(lambda: self.original if request.called else self.standard,
+                                     request, prefer=True), (str(self.original), ''))
+        request.assert_called_once()
+        self.assertEqual(self.now, 0)
+        request.reset_mock()
+        self.assertIsNone(self.select(lambda: None, request))
+        request.assert_called_once()
+        self.assertAlmostEqual(self.now, 2)
+
+    def test_invalid_image_is_not_submitted(self):
+        from PIL import Image
+        Image.new('RGB', (640, 480), 'white').save(self.standard)
+        self.assertIsNone(self.select(lambda: self.standard, budget=0))
+        self.original.write_bytes(b'not a png')
+        self.assertIsNone(self.select(lambda: self.original, budget=0))
+
+    def test_followup_is_bound_to_account_chat_sender_and_message(self):
+        recent = self.images.RecentImages()
+        key = ('account', 'group', 'a')
+        recent.remember(key, dict(username='group', local_id=1, shard='s', content='unused'))
+        for other in [('account','group','b'), ('other','group','a'), ('account','friend','a')]:
+            self.assertIsNone(recent.lookup(other, '放大看看原图'))
+        self.assertIsNone(recent.lookup(key, '明天天气如何'))
+        self.assertEqual(recent.lookup(key, '再看看原图'), dict(username='group', local_id=1, shard='s', prefer_original=True))
+        with patch('time.monotonic', return_value=time.monotonic() + 1810):
+            self.assertIsNone(recent.lookup(key, '看看原图'))
+
+    def test_preview_only_invokes_unique_original_button_in_current_window(self):
+        from unittest.mock import Mock
+        button = Mock(ProcessId=1, Name='查看原图 (2.3 MB)', ControlTypeName='ButtonControl',
+                      IsEnabled=True, IsOffscreen=False)
+        button.GetChildren.return_value = []
+        root = Mock(ProcessId=1, ControlTypeName='WindowControl')
+        root.GetChildren.return_value = [button]
+        action = button.GetInvokePattern.return_value.Invoke
+        deadline = time.monotonic() + 2
+        self.assertTrue(self.ui.invoke_original(root, 1, lambda: True, deadline))
+        self.assertFalse(self.ui.invoke_original(root, 1, lambda: False, deadline))
+        self.assertFalse(self.ui.invoke_original(root, 1, lambda: True, 0))
+        root.GetChildren.return_value = [button, button]
+        self.assertFalse(self.ui.invoke_original(root, 1, lambda: True, deadline))
+        button.Name = '图片原始大小'
+        with patch('time.monotonic', side_effect=[1,1,1,1,4]):
+            self.assertFalse(self.ui.invoke_original(root, 1, lambda: True, 3, lambda _: None))
+        action.assert_called_once()
+
+    def test_dsh_keeps_long_screenshot_detail_inside_byte_limit(self):
+        from io import BytesIO
+        from base64 import b64decode
+        from PIL import Image
+        from acp_client import inline_image, INLINE_IMAGE_BYTES
+        Image.new('RGB', (1280, 2782), 'blue').save(self.original, compress_level=0)
+        self.assertGreater(self.original.stat().st_size, INLINE_IMAGE_BYTES)
+        item = inline_image(self.original, 'image/png')
+        data = b64decode(item['data'])
+        self.assertLessEqual(len(data), INLINE_IMAGE_BYTES)
+        with Image.open(BytesIO(data)) as image:
+            self.assertEqual(image.size, (1280, 2782))
 
 
 class FakeHarness:
@@ -1670,7 +1943,7 @@ class Verification(unittest.TestCase):
         row = dict(account=self.account, chat='private-1', details='{}')
         self.assertEqual(self.service.capability(settings, row), 'attachments+library+research')
         self.assertEqual(self.service.capability(dict(settings, engine='codex'), row), 'attachments+library')
-        self.assertEqual(self.service.capability(dict(settings, engine='doubao'), row), 'attachments')
+        self.assertEqual(self.service.capability(dict(settings, engine='doubao'), row), 'attachments+research')
         self.assertEqual(scope_tools('attachments+library+research'), ATTACHMENT_TOOLS | LIBRARY_TOOLS)
         self.assertFalse(scope_tools('owner+attachments'))
         path = self.directory / 'transport/data/media-cache/table.docx'
@@ -1688,6 +1961,7 @@ class Verification(unittest.TestCase):
         self.assertIn('单元格内容', context)
         self.assertIn('表格如下', context)
         self.assertIn('web_search', context)
+        self.assertNotIn('web_fetch', context)
 
     def test_group_word_edits_then_returns_copy_and_private_returns_original(self):
         from zipfile import ZipFile
@@ -1901,6 +2175,26 @@ bridge.display_name = lambda chat: 'test'
 bridge.self_identity_ids = lambda: {'owner'}
 bridge._pat_self_names = lambda chat: ['John Smith']
 bridge.db.get_nickname.return_value = 'friend'
+from PIL import Image
+from pathlib import Path
+def fake_image(chat, lid, save_dir, shard, tier):
+    assert (chat,lid,shard,tier) == ('p',23,'s','full')
+    path = Path(save_dir) / 'fixture_h.png'
+    Image.new('RGB', (384, 512), 'blue').save(path)
+    return str(path)
+media = Mock()
+media.download_image.side_effect = fake_image
+bridge._get_media = lambda: media
+bridge.image_ui_fallback = Mock(side_effect=AssertionError('unexpected preview'))
+image_msg = dict(username='p',local_id=23,shard='s')
+assert bridge.get_attachment(image_msg,'image')['name']=='fixture_h.png'
+media.download_image.assert_called_once()
+media.download_image.side_effect = None
+media.download_image.return_value = None
+with patch.object(entry,'settings_at', return_value={'imageWait':0}):
+    assert bridge.get_attachment(image_msg,'image') is None
+assert media.download_image.call_count == 2
+bridge.image_ui_fallback.assert_not_called()
 bridge.db._run_msg_query.return_value = [{'local_id': 23, 'shard': 's'}]
 bridge.get_attachment = Mock(return_value={'path': 'fake.png', 'name': 'fake.png'})
 xml = '<msg><appmsg><title><![CDATA[question]]></title><type>57</type><refermsg><type>3</type><svrid>43</svrid></refermsg></appmsg></msg>'
@@ -2380,6 +2674,81 @@ with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
         self.assertIn('"workspaceWrite"', context)
         self.request('/api/reminders/ack', {'id': sent['id'], 'ok': True})
 
+    def test_search_prompt_follows_engine_even_on_followups(self):
+        settings = json.loads(self.settings.read_text(encoding='utf-8'))
+        settings.update(approvalContact={'id': 'private-1', 'account': self.account}, replyDelayMs=0)
+        settings['persona'].update(promptMode='custom', fullPrompt='说话简洁。')
+        for index, engine in enumerate(('doubao', 'doubao', 'workbuddy', 'codex', 'deepseek')):
+            with self.subTest(engine=engine, turn=index):
+                settings['engine'] = engine
+                self.settings.write_text(json.dumps(settings), encoding='utf-8')
+                self.incoming(text='请查一下最新公开资料', msg_id='search-' + str(index))
+                reply = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+                self.request('/api/reminders/ack', {'id': reply['id'], 'ok': True})
+                _, system, session, context = self.harness.turns[index]
+                if index == 1:
+                    self.assertEqual(session, self.harness.turns[0][2])
+                    self.assertNotIn('recentMessages', context)
+                self.assertNotIn('你没有联网工具', system + context)
+                if engine == 'deepseek':
+                    self.assertIn('web_search', context)
+                    self.assertIn('web_fetch', context)
+                else:
+                    self.assertIn('联网搜索', context)
+                    self.assertNotIn('web_search', system + context)
+                    self.assertNotIn('web_fetch', system + context)
+                if engine in ('doubao', 'workbuddy'):
+                    self.assertNotIn('computer_info', system + context)
+                    self.assertNotIn('send_file', system + context)
+
+    def test_search_hint_never_advertises_unavailable_tools(self):
+        from conversation import search_guidance
+        from acp_client import PROMISE_NOTE
+        for engine in ('deepseek', 'codex', 'doubao', 'workbuddy'):
+            for scope in ('chat', 'attachments', 'library'):
+                self.assertEqual(search_guidance(engine, scope), '')
+        for engine in ('codex', 'workbuddy'):
+            self.assertEqual(search_guidance(engine, 'attachments+research'), '')
+        self.assertIn('联网搜索', search_guidance('doubao', 'attachments+research'))
+        self.assertNotIn('web_search', PROMISE_NOTE)
+        self.assertNotIn('computer_info', PROMISE_NOTE)
+
+    def test_doubao_group_can_search_and_see_original_without_file_tools(self):
+        from PIL import Image
+        from wechat_tools import scope_tools
+        settings = json.loads(self.settings.read_text(encoding='utf-8'))
+        settings.update(engine='doubao', replyDelayMs=0)
+        settings['routes'][1]['capability'] = 'research'
+        self.settings.write_text(json.dumps(settings), encoding='utf-8')
+        photo = self.directory / 'transport/data/media-cache/test.png'
+        photo.parent.mkdir(parents=True)
+        Image.new('RGB', (20, 20), 'red').save(photo)
+        with patch.object(self.service, 'recognize_image', return_value={'ok': False, 'message': 'OCR 失败'}) as ocr:
+            self.incoming(chat_id='group@chatroom', at_me=True, text='看图查一下这是什么',
+                          attachment_kind='image', attachment={'path': str(photo)})
+            reply = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+            ocr.assert_not_called()
+        self.request('/api/reminders/ack', {'id': reply['id'], 'ok': True})
+        _, system, _, context = self.harness.turns[-1]
+        self.assertTrue(self.harness.attachments[0]['inline_only'])
+        self.assertFalse(scope_tools('research'))
+        self.assertIn('原图', context)
+        self.assertIn('联网搜索', context)
+        self.assertIn('senderKey', context)
+        for value in ('web_search', 'computer_info', 'send_file', 'OCR 失败', str(self.directory)):
+            self.assertNotIn(value, system + context)
+
+        settings['routes'][1]['capability'] = 'chat'
+        self.settings.write_text(json.dumps(settings), encoding='utf-8')
+        self.incoming(chat_id='group@chatroom', at_me=True, text='再查一次', msg_id='no-research')
+        reply = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+        self.request('/api/reminders/ack', {'id': reply['id'], 'ok': True})
+        context = self.harness.turns[-1][3]
+        self.assertNotIn('你没有联网工具', context)
+        self.assertNotIn('原图', context)
+        self.assertIn('仅可聊天、看图。', context)
+        self.assertNotIn('联网搜索', context)
+
     def test_image_question_reuses_latest_attachment_from_the_same_sender(self):
         from PIL import Image
 
@@ -2599,6 +2968,231 @@ with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
             engine.execute({'capability': 'chat'}, '', lambda _: None, lambda *_: None,
                            '问题', lambda **_: '')
         engine.turn.assert_not_called()
+
+    def test_doubao_edit_followup_returns_only_generated_picture_without_text_markers(self):
+        from PIL import Image
+        from unittest.mock import Mock
+        from desktop_client import DesktopApp
+        settings = json.loads(self.settings.read_text(encoding='utf-8'))
+        settings.update(engine='doubao', replyDelayMs=0, workspace=str(self.directory),
+                        approvalContact={'id':'private-1', 'account':self.account})
+        self.settings.write_text(json.dumps(settings), encoding='utf-8')
+        original = self.directory / 'transport/data/media-cache/photo.png'
+        original.parent.mkdir(parents=True)
+        Image.new('RGB',(384,512),'blue').save(original)
+        self.incoming(text='这张图片是什么', attachment_kind='image', attachment={'path':str(original)})
+        first = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+        self.request('/api/reminders/ack', {'id':first['id'], 'ok':True})
+        panel = Mock(clipboard_restore_failed=False, document_text=Mock(return_value=''))
+        panel.texts.return_value = ['豆包生成了一张图片']
+        panel.session_target.side_effect = [None, 'conversation_22', 'conversation_22']
+        panel.turn_artifact.return_value = ('download', ('image-button', '卡通作品.png'))
+        download = self.directory / 'Downloads' / '卡通作品.png'
+        download.parent.mkdir()
+        panel.invoke.side_effect = lambda control: Image.new('RGB',(384,512),'red').save(download)
+        self.service.harness = DesktopApp(self.directory, self.service.stop, self.service.emit,
+                                          self.service.permission, tools={'url':'mock'}, key='doubao')
+        def route(method, params, env):
+            result = self.service.tool_action(params)
+            return {'content':[{'text':result['message']}]}
+        with (
+            patch('desktop_client.WindowsApp', return_value=panel),
+            patch('desktop_client.installed_app', return_value=self.directory/'Doubao.exe'),
+            patch('desktop_client._wrg_acquire_gui', return_value=1),
+            patch('desktop_client._wrg_release_gui'),
+            patch('desktop_client.wechat_tool', side_effect=route) as send,
+            patch('desktop_client.Path.home', return_value=self.directory),
+            patch('desktop_client.WAIT_SECONDS', 2),
+        ):
+            self.incoming(text='把他改成卡通人物发过来', msg_id='edit-and-return')
+            file = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+            self.assertEqual((file['delivery'],file['wxid']),('file','private-1'))
+            self.assertEqual(Path(file['text']).read_bytes(), download.read_bytes())
+            self.assertNotEqual(Path(file['text']).read_bytes(), original.read_bytes())
+            self.request('/api/reminders/ack', {'id':file['id'], 'ok':True})
+            reply = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+            self.request('/api/reminders/ack', {'id':reply['id'], 'ok':True})
+            self.assertIn('微信已确认发出',reply['text'])
+            send.assert_called_once()
+        self.assertIn('WEBRIGE-INPUT-END-', panel.stage.call_args.args[0])
+        self.assertEqual(Path(panel.stage.call_args.args[2][0]['path']).read_bytes(), original.read_bytes())
+        panel.invoke.assert_called_once_with('image-button')
+
+    def test_doubao_image_cards_must_follow_current_input_and_be_unique(self):
+        from desktop_client import WindowsApp
+        from unittest.mock import Mock
+        panel = WindowsApp.__new__(WindowsApp)
+        def node(kind, label, id):
+            n = Mock(Name=label, ControlTypeName=kind, IsEnabled=True, IsOffscreen=False, ClassName='')
+            n.GetRuntimeId.return_value = [id]
+            return n
+        doc = node('DocumentControl','',0)
+        anchor = node('TextControl','WEBRIGE-INPUT-END-abc',1)
+        def card(id):
+            image = node('ImageControl','结果.png',id)
+            button = node('ButtonControl','下载图片',id+1)
+            parent = node('GroupControl','',id+2)
+            parent.GetParentControl.return_value = doc
+            parent.rows = [parent,image,button]
+            button.GetParentControl.return_value = parent
+            return parent.rows
+        panel.controls = lambda root, **kwargs: root.rows
+        first, second = card(10), card(20)
+        doc.rows = [*first, anchor, *second]
+        self.assertEqual(panel.turn_artifact(doc,'abc','webrige-abc',{'.png'}),('download',(second[-1],'结果.png')))
+        self.assertIsNone(panel.turn_artifact(doc,'old','webrige-old',{'.png'}))
+        doc.rows = [anchor, *first, *second]
+        self.assertIsNone(panel.turn_artifact(doc,'abc','webrige-abc',{'.png'}))
+        doc.rows = [anchor, node('TextControl','WEBRIGE-REQUEST-next',40), *second]
+        self.assertIsNone(panel.turn_artifact(doc,'abc','webrige-abc',{'.png'}))
+
+    def test_doubao_image_rejects_switched_chat_original_and_preexisting_download(self):
+        from desktop_client import DesktopApp
+        from unittest.mock import Mock
+        from PIL import Image
+        client = DesktopApp(self.directory, self.service.stop, self.service.emit,
+                            self.service.permission, tools={'url':'mock'}, key='doubao')
+        panel = Mock()
+        client.send_artifact = Mock()
+        path = self.directory / 'Doubao/chats/file.png'
+        path.parent.mkdir(parents=True)
+        Image.new('RGB',(60,80),'green').save(path)
+        target = self.directory / 'Downloads/file.png'
+        target.parent.mkdir()
+        target.write_bytes(path.read_bytes())
+        def attempt(action):
+            return client.deliver_artifact(panel, {'target':'conversation_78'}, action, 'webrige-001',
+                                        self.directory/'out', 0, [{'mime':'image/png','path':str(path)}], lambda:True)
+        with patch('desktop_client.Path.home',return_value=self.directory):
+            panel.session_is_current.return_value = False
+            self.assertIn('未发送',attempt(('local',path)))
+            panel.session_is_current.return_value = True
+            self.assertIn('未重复发送',attempt(('local',path)))
+            self.assertIn('未发送',attempt(('download',('button','file.png'))))
+            self.assertIn('未发送',attempt(('download',('button','../file.png'))))
+        panel.invoke.assert_not_called()
+        client.send_artifact.assert_not_called()
+
+    def test_implicit_document_edit_reuses_only_latest_file_of_current_sender(self):
+        settings = json.loads(self.settings.read_text(encoding='utf8'))
+        settings.update(engine='doubao', replyDelayMs=0, workspace=str(self.directory),
+                        approvalContact={'id':'private-1','account':self.account})
+        self.settings.write_text(json.dumps(settings),encoding='utf8')
+        source = self.directory/'transport/data/media-cache/note.txt'
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b'original')
+        self.incoming(text='看看附件', attachment_kind='file', attachment={'path':str(source)})
+        receipt = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+        self.request('/api/reminders/ack',{'id':receipt['id'],'ok':True})
+        captured = []
+        self.harness.action = lambda files: captured.append((files, self.service.file_request.send)) or 'done'
+        self.incoming(text='润色改好发我',msg_id='change')
+        receipt = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+        self.assertEqual(receipt['delivery'],'reply')
+        self.assertTrue(captured[0][1])
+        self.assertEqual(Path(captured[0][0][0]['path']).read_bytes(),b'original')
+        self.request('/api/reminders/ack',{'id':receipt['id'],'ok':True})
+        self.incoming(text='润色改好但别发我',msg_id='do-not-send')
+        self.until(lambda:len(captured)==2)
+        self.assertFalse(captured[-1][1])
+
+    def test_unmarked_document_card_after_request_and_before_another(self):
+        from desktop_client import WindowsApp, expected_artifacts
+        from unittest.mock import Mock
+        panel = WindowsApp.__new__(WindowsApp)
+        anchor = Mock(ControlTypeName='TextControl', Name='WEBRIGE-INPUT-END-123')
+        button = Mock(ControlTypeName='ButtonControl', Name='下载文件', IsOffscreen=False, IsEnabled=True)
+        filename = Mock(ControlTypeName='TextControl', Name='改好的报告.pdf')
+        card = Mock(ControlTypeName='GroupControl', ClassName='group/file-card', Name='')
+        doc = Mock(ControlTypeName='DocumentControl')
+        button.GetParentControl.return_value = card
+        card.GetParentControl.return_value = doc
+        card.GetRuntimeId.return_value = [11]
+        panel.controls = lambda root, **kwargs: ([anchor] if root is doc else []) + [card, filename, button]
+        self.assertEqual(panel.turn_artifact(doc,'123','webrige-123',expected_artifacts('改成PDF发来',[])),
+                         ('download',(button,'改好的报告.pdf')))
+        self.assertIsNone(panel.turn_artifact(doc,'old','webrige-old',{'.pdf'}))
+        panel.artifact_name = Mock(return_value='')
+        self.assertNotIsInstance(panel.turn_artifact(doc,'123','webrige-123',{'.docx'}),tuple)
+
+    def test_doubao_marked_text_can_precede_native_document(self):
+        from desktop_client import DesktopApp
+        from unittest.mock import Mock
+        client = DesktopApp(self.directory,self.service.stop,self.service.emit,self.service.permission,
+                            tools={'url':'mock'},key='doubao')
+        panel = Mock(clipboard_restore_failed=False)
+        token = '001122aabbcc'
+        panel.document_text.return_value = f'WEBRIGE-RESULT-{token}\n好了\nWEBRIGE-DONE-{token}'
+        panel.session_target.side_effect = [None,'conversation_22','conversation_22']
+        panel.local_artifact.return_value = None
+        panel.turn_artifact.side_effect = [None, ('download',('button','结果.txt'))]
+        destination = self.directory/'Downloads'/'结果.txt'
+        destination.parent.mkdir()
+        panel.invoke.side_effect = lambda _: destination.write_text('done', encoding='utf-8')
+        client.send_artifact = Mock(return_value='已确认')
+        with (patch('desktop_client.WindowsApp', return_value=panel),
+              patch('desktop_client.installed_app', return_value=self.directory/'app.exe'),
+              patch('desktop_client._wrg_acquire_gui', return_value=1),
+              patch('desktop_client._wrg_release_gui'),
+              patch('desktop_client.secrets.token_hex',return_value=token),
+              patch('desktop_client.Path.home',return_value=self.directory),
+              patch('desktop_client.WAIT_SECONDS',3)):
+            self.assertEqual(client.execute({'taskOutput':str(self.directory/'out')},'',lambda _:None,
+                             Mock(),'写一个txt文件发过来',lambda **_:'上下文'), '已确认')
+        self.assertEqual(panel.turn_artifact.call_count,2)
+        client.send_artifact.assert_called_once()
+        self.assertEqual(client.send_artifact.call_args.args[0].read_bytes(),b'done')
+
+    def test_workbuddy_turn_directory_without_any_markers(self):
+        from desktop_client import DesktopApp
+        from unittest.mock import Mock
+        client = DesktopApp(self.directory,self.service.stop,self.service.emit,self.service.permission,
+                            tools={'url':'mock'}, key='workbuddy')
+        panel = Mock(clipboard_restore_failed=False)
+        folder = self.directory / 'out'
+        folder.mkdir()
+        (folder/'old.csv').write_bytes(b'old')
+        panel.stage.side_effect = lambda *args, **kw: (folder/'成绩.csv').write_bytes(b'new')
+        client.send_artifact = Mock(return_value='已确认')
+        with (patch('desktop_client.WorkBuddyWindow',return_value=panel),
+              patch('desktop_client.installed_app',return_value=self.directory/'app.exe'),
+              patch('desktop_client._wrg_acquire_gui',return_value=1),
+              patch('desktop_client._wrg_release_gui')):
+            self.assertEqual(client.execute({'taskOutput':str(folder)},'',lambda _:None,Mock(),
+                                            '整理成 CSV 文件发过来',lambda **_:''),'已确认')
+        client.send_artifact.assert_called_once_with(folder/'成绩.csv')
+
+    def test_native_document_results_check_contents_and_origin(self):
+        from desktop_client import DesktopApp
+        from unittest.mock import Mock
+        client = DesktopApp(self.directory,self.service.stop,self.service.emit,self.service.permission,
+                            tools={'url':'mock'},key='doubao')
+        panel = Mock()
+        panel.session_is_current.return_value = True
+        client.send_artifact = Mock(return_value='sent')
+        base = self.directory/'Doubao/chats'
+        base.mkdir(parents=True)
+        def deliver(path, start=0):
+            return client.deliver_artifact(panel,{'target':'conversation_22'},('local',path),'webrige-123',
+                                           self.directory/'out',start,[],lambda:True)
+        with patch('desktop_client.Path.home',return_value=self.directory):
+            for ext, member in [('xlsx','xl/workbook.xml'),('pptx','ppt/presentation.xml'),
+                                ('docx','word/document.xml'),('zip','report.txt'),('pdf',None),('md',None)]:
+                with self.subTest(ext=ext):
+                    file = base / ('export.' + ext)
+                    if member:
+                        with ZipFile(file, 'w') as archive:
+                            archive.writestr(member, b'<w:document><w:body/></w:document>' if ext == 'docx' else b'result')
+                    else:
+                        file.write_bytes(b'%PDF-1.4\nstartxref\n0\n%%EOF' if ext=='pdf' else b'# report')
+                    self.assertEqual(deliver(file),'sent')
+                    self.assertEqual(client.send_artifact.call_args.args[0].read_bytes(),file.read_bytes())
+            self.assertIn('未发送', deliver(file, time.time_ns()+10**9))
+            for ext in ['pdf','xlsx','pptx','docx','zip','exe']:
+                path = base / ('wrong.' + ext)
+                path.write_bytes(b'bad')
+                self.assertIn('未发送', deliver(path))
+            self.assertEqual(client.send_artifact.call_count,6)
 
     def test_desktop_reply_must_belong_to_the_current_app_task(self):
         from desktop_client import result_text
@@ -2930,8 +3524,8 @@ assert statuses == [0], statuses
         ):
             self.assertEqual(engine.execute({'capability': 'chat', 'taskOutput': str(self.directory)}, '',
                                             bindings.get, save, '看看图片并发回', lambda **_: '', attachments=items), '收到图片')
-            self.assertEqual(engine.execute({'capability': 'chat'}, '', bindings.get, save,
-                                            '继续刚才的话题', lambda **_: ''), '收到图片')
+            self.assertEqual(engine.execute({'capability': 'research'}, '', bindings.get, save,
+                                            '查一下图中的地标', lambda **_: ''), '收到图片')
         panel.restore_session.assert_called_once()
         self.assertEqual(panel.restore_session.call_args.args[0]['target'], 'conversation_22')
         self.assertEqual(len(bindings), 1)
@@ -2939,6 +3533,29 @@ assert statuses == [0], statuses
         self.assertIs(panel.open_new.call_args.kwargs['task'], False)
         self.assertEqual(panel.verify_doubao_chat.call_count, 4)
         self.assertEqual(panel.stage.call_args_list[0].args[2], [dict(items[0], name='photo.png')])
+
+    def test_doubao_research_alone_never_grants_file_access(self):
+        from unittest.mock import Mock
+        from desktop_client import DesktopApp
+        desktop = DesktopApp(self.directory, self.service.stop, self.service.emit, self.service.permission, key='doubao')
+        token = '001122aabbcc'
+        panel = Mock(clipboard_restore_failed=False, document_text=Mock(return_value=''))
+        panel.texts.return_value = [f'WEBRIGE-RESULT-{token}', '已回复', f'WEBRIGE-DONE-{token}']
+        panel.session_target.side_effect = [None, 'conversation_22', 'conversation_22']
+        documents = [{'path': str(self.directory / 'private.txt'), 'name': 'private.txt', 'mime': 'text/plain'}]
+        with (
+            patch('desktop_client.WindowsApp', return_value=panel),
+            patch('desktop_client.installed_app', return_value=self.directory / 'Doubao.exe'),
+            patch('desktop_client.secrets.token_hex', return_value=token),
+            patch('desktop_client._wrg_acquire_gui', return_value=1),
+            patch('desktop_client._wrg_release_gui'),
+            patch('desktop_client.time.sleep'),
+        ):
+            desktop.execute({'capability': 'research', 'taskOutput': str(self.directory)}, '', lambda _: None,
+                            Mock(), '把文件发回', lambda **_: '', attachments=documents)
+        self.assertFalse(panel.open_new.call_args.kwargs['task'])
+        self.assertEqual(panel.stage.call_args.args[2], [])
+        self.assertNotIn('如生成成果文件', panel.stage.call_args.args[0])
 
     def test_doubao_waits_for_late_id_and_checks_turn_before_binding(self):
         from unittest.mock import Mock

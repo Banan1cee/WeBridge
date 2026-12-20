@@ -14,8 +14,9 @@ import threading
 import time
 
 from acp_client import AcpError, SessionResumeError, TurnInterrupted
-from attachments import bounded_file, copy_attachment, make_directory
-from wechat_tools import handle as wechat_tool
+from attachments import bounded_file, copy_attachment, make_directory, validate_document
+from file_requests import PHOTO_EDIT, SEND, STOP, FORMAT
+from wechat_tools import features, handle as wechat_tool
 
 if os.name == 'nt':
     from _ctypes import COMError
@@ -29,8 +30,12 @@ APPS = {
 }
 NEW_CHAT = re.compile(r'^(?:新对话|新建对话|开启新对话|新聊天|New chat)(?:\s+Ctrl.*)?$', re.I)
 NEW_TASK = re.compile(r'^(?:新工作任务|新建任务|新任务|New task)(?:\s+Ctrl.*)?$', re.I)
-DOWNLOAD = re.compile(r'^(?:下载(?:文件)?|保存到本地|Download(?: file)?)$', re.I)
-ARTIFACT_EXTENSIONS = frozenset({'.pdf', '.pptx', '.docx', '.xlsx', '.txt', '.png', '.jpg', '.zip'})
+IMAGE_EXTENSIONS = frozenset({'.png', '.jpg', '.jpeg', '.webp', '.gif'})
+ARTIFACT_EXTENSIONS = IMAGE_EXTENSIONS | {'.pdf', '.pptx', '.docx', '.xlsx', '.txt', '.md', '.csv', '.zip'}
+ARTIFACT_SUFFIX = '(?:' + '|'.join(sorted(s[1:] for s in ARTIFACT_EXTENSIONS)) + ')'
+ARTIFACT_NAME = re.compile(r'[^\\/:*?"<>|\x00-\x1f]{1,150}\.' + ARTIFACT_SUFFIX, re.I)
+IMAGE_COPY = re.compile(r'复制(?:图片|图像|原图)|Copy image', re.I)
+ARTIFACT_DOWNLOAD = re.compile(r'下载(?:图片|原图|文件|附件)?|保存(?:图片|到本地)|Download(?: image| file| original)?', re.I)
 REQUEST_MARKER = re.compile(r'^WEBRIGE-REQUEST-([a-f0-9]{12})(?:\s|$)')
 SESSION_TOKEN = re.compile(r'[a-f0-9]{12}')
 DOUBAO_CHAT_ID = re.compile(r'conversation_[0-9]+')
@@ -140,6 +145,22 @@ foreach ($root in $roots) {
     except (OSError, subprocess.SubprocessError):
         return None
     return None
+
+
+def expected_artifacts(text, attachments):
+    fmt = FORMAT.search(text)
+    if fmt:
+        return {'.pdf'} if fmt[1].lower() == 'pdf' else {'.docx'}
+    formats = (('压缩包|打包|ZIP', '.zip'), ('PDF', '.pdf'), ('Word|DOCX', '.docx'),
+               ('PPT|幻灯片', '.pptx'), ('Excel|XLSX', '.xlsx'), ('CSV', '.csv'),
+               ('Markdown|\\.md\\b', '.md'), ('TXT|纯文本文件', '.txt'))
+    requested = {suffix for pattern, suffix in formats if re.search(pattern, text, re.I)}
+    if requested:
+        return requested
+    if (re.search(r'图片|照片|画一|生成.{0,6}图|[Pp]图', text)
+            or any(item['mime'].startswith('image/') for item in attachments)) and not re.search('文档|表格|报告', text):
+        return IMAGE_EXTENSIONS
+    return ARTIFACT_EXTENSIONS
 
 
 def result_text(lines, token):
@@ -988,14 +1009,121 @@ class WindowsApp:
             raise AcpError(f'{self.label}发送前的输入框焦点已变化。')
         self.uia.SendKeys('{Enter}', waitTime=0.15)
 
-    def download(self, doc, prefix):
-        matches = self.find(doc, lambda control: control.ControlTypeName == 'ButtonControl'
-                            and DOWNLOAD.match(control.Name or '') and self.artifact_name(control, prefix))
-        if len(matches) != 1:
-            return ''
-        name = self.artifact_name(matches[0], prefix)
-        self.invoke(matches[0])
-        return name
+    def turn_artifact(self, doc, token, prefix, expected):
+        """Locate one native result after the end of our submitted request."""
+        nodes = self.controls(doc, include_offscreen=True)
+        boundary = 'WEBRIGE-INPUT-END-' + token
+        anchors = [i for i, node in enumerate(nodes)
+                   if node.ControlTypeName == 'TextControl' and (node.Name or '').strip().endswith(boundary)]
+        if len(anchors) != 1:
+            return None
+        after = nodes[anchors[0] + 1:]
+        if any(node.ControlTypeName == 'TextControl' and 'WEBRIGE-REQUEST-' in (node.Name or '')
+               for node in after):
+            return None
+        actions = {}
+        incomplete = False
+        for node in after:
+            if node.ControlTypeName != 'ButtonControl' or node.IsOffscreen or not node.IsEnabled:
+                continue
+            name = (node.Name or '').strip()
+            if name in ('停止生成', '停止回答', 'Stop generating'):
+                return 'generating'
+            path = Path(name)
+            local = path.is_absolute() and path.suffix.lower() in expected
+            copying = IMAGE_COPY.fullmatch(name) and '.png' in expected
+            if not (local or copying or ARTIFACT_DOWNLOAD.fullmatch(name)):
+                continue
+            parent = node
+            for _ in range(5):
+                parent = parent.GetParentControl()
+                if not parent or parent.ControlTypeName in ('DocumentControl', 'WindowControl'):
+                    break
+                card = self.controls(parent, depth=5, limit=64, include_offscreen=True)
+                if len(card) >= 64 or any(c.ControlTypeName == 'EditControl' or boundary in (c.Name or '') for c in card):
+                    break
+                images = [c for c in card if c.ControlTypeName == 'ImageControl' and not c.IsOffscreen]
+                file_card = bool(re.search(r'file-card|file_card|attachment-card', parent.ClassName or '', re.I))
+                if len(images) > 1 and not file_card:
+                    return None
+                names = {label.strip() for c in card if c.ControlTypeName in ('TextControl', 'ImageControl', 'ButtonControl')
+                         for label in (c.Name, getattr(c, 'HelpText', ''))
+                         if isinstance(label, str) and ARTIFACT_NAME.fullmatch(label.strip())
+                         and Path(label.strip()).suffix.lower() in expected}
+                if not (images or file_card or (names and ARTIFACT_DOWNLOAD.fullmatch(name))):
+                    continue
+                if local and file_card:
+                    action = (0, 'local', path)
+                elif copying and images:
+                    action = (1, 'copy', node)
+                elif ARTIFACT_DOWNLOAD.fullmatch(name) and len(names) == 1:
+                    action = (2, 'download', (node, names.pop()))
+                elif ARTIFACT_DOWNLOAD.fullmatch(name):
+                    tagged = self.artifact_name(node, prefix)
+                    if not tagged or Path(tagged).suffix.lower() not in expected:
+                        incomplete = True
+                        continue
+                    action = (2, 'download', (node, tagged))
+                else:
+                    continue
+                key = tuple((images[0] if images and not file_card else parent).GetRuntimeId())
+                if key not in actions or actions[key][0] > action[0]:
+                    actions[key] = action
+                break
+        if not actions and incomplete:
+            return 'unverified'
+        return next(iter(actions.values()))[1:] if len(actions) == 1 else None
+
+    def copy_result_image(self, button, destination, current):
+        """Only consume a new bitmap placed on the clipboard by this Doubao window's process."""
+        from io import BytesIO
+        from PIL.BmpImagePlugin import DibImageFile
+        clip = self.clipboard
+        self.ole.OleInitialize()
+        try:
+            previous = self.ole.OleGetClipboard()
+            before = clip.GetClipboardSequenceNumber()
+            if not current():
+                return None
+            self.invoke(button)
+            for _ in range(15):
+                time.sleep(0.08)
+                if clip.GetClipboardSequenceNumber() == before:
+                    continue
+                clip.OpenClipboard()
+                try:
+                    owner = clip.GetClipboardOwner()
+                    if not owner or self.processes.GetWindowThreadProcessId(owner)[1] != self.pid:
+                        return None
+                    sequence = clip.GetClipboardSequenceNumber()
+                    raw = clip.GetClipboardData(8) if clip.IsClipboardFormatAvailable(8) else None
+                finally:
+                    clip.CloseClipboard()
+                if clip.GetClipboardSequenceNumber() == sequence:
+                    try:
+                        self.ole.OleSetClipboard(previous)
+                    except self.clipboard_errors:
+                        self.clipboard_restore_failed = True
+                if not raw or len(raw) > 64 * 1024 * 1024 or not current():
+                    return None
+                with DibImageFile(BytesIO(raw)) as image:
+                    if image.width * image.height > 40_000_000:
+                        return None
+                    image.save(destination, 'PNG', compress_level=2)
+                return destination
+        finally:
+            ctypes.windll.ole32.OleUninitialize()
+
+    def tagged_download(self, doc, prefix, expected):
+        # Long requests can be collapsed by the client. In that case require
+        # the exact per-turn filename, never accept an arbitrary download.
+        matches = []
+        for button in self.find(doc, lambda c: c.ControlTypeName == 'ButtonControl'
+                                and ARTIFACT_DOWNLOAD.fullmatch(c.Name or '')):
+            name = self.artifact_name(button, prefix)
+            if name and Path(name).suffix.lower() in expected:
+                matches.append((button, name))
+        return ('download', matches[0]) if len(matches) == 1 else None
 
     def local_artifact(self, doc, prefix, root):
         def matching_file(control):
@@ -1020,7 +1148,7 @@ class WindowsApp:
         return paths.pop() if len(paths) == 1 else None
 
     def artifact_name(self, control, prefix):
-        name_pattern = re.compile(r'\b' + re.escape(prefix) + r'\.(?:pdf|pptx|docx|xlsx|txt|png|jpg|zip)\b', re.I)
+        name_pattern = re.compile(r'\b' + re.escape(prefix) + r'\.' + ARTIFACT_SUFFIX + r'\b', re.I)
         node = control
         for _ in range(4):
             values = set(name_pattern.findall((node.Name or '') + '\n' + '\n'.join(self.texts(node))))
@@ -1260,15 +1388,19 @@ class DesktopApp:
             raise AcpError(f'未发现{self.label} Windows 客户端。')
         if restricted and self.key == 'workbuddy':
             raise AcpError('当前 WorkBuddy 接口无法核验本轮受限权限，未提交任务。')
-        if scope == 'chat':
+        allow_files = not restricted or 'attachments' in features(scope)
+        if not allow_files:
             attachments = [dict(item, name=Path(item['path']).name) for item in attachments
                            if item.get('inline_only') and item['mime'].startswith('image/')]
         token = secrets.token_hex(6)
         prefix = 'webrige-' + token
-        output = settings.get('taskOutput') if scope != 'chat' else None
-        wants_file = bool(output and re.search(r'发(?:回|给|过来)|回传|下载|另存|交付|send back', text, re.I)
-                          and (attachments or re.search(r'文件|图片|照片|截图|文档|表格|PDF|PPT|file|image', text, re.I)))
+        output = settings.get('taskOutput') if allow_files else None
+        wants_file = bool(output and not STOP.search(text) and settings.get('returnFile', bool(SEND.search(text)))
+                          and (attachments or re.search(r'文件|附件|图片|照片|截图|文档|表格|报告|压缩包|打包|幻灯片|'
+                                                       r'PDF|PPT|Word|Excel|docx|xlsx|csv|Markdown|txt|zip|file|image', text, re.I)
+                               or PHOTO_EDIT.search(text)))
         workbuddy = self.key == 'workbuddy'
+        expected = expected_artifacts(text, attachments) if wants_file else frozenset()
         sources = ''
         if workbuddy and attachments:
             sources = '\n本轮经允许读取的本机附件，请用内置文件工具打开下列完整路径：\n'
@@ -1278,6 +1410,8 @@ class DesktopApp:
             artifact = (f'成果请使用文件工具保存到这个本机目录：{output}\n'
                         f'文件名使用 {prefix} 加所需扩展名。保存完成后再回复。\n' if workbuddy
                         else f'如生成成果文件，请令文件名为 {prefix}. 加原任务所需的扩展名，并提供下载。\n')
+        if not workbuddy and expected == IMAGE_EXTENSIONS:
+            artifact = f'请直接交付一张改好或生成的图片，可用原生图片卡片。能命名时请保存为 {prefix}.png。不要发回输入原图。\n'
         # Ordinary Doubao chats upload the supplied files without opening a
         # native work surface that may have access to the user's projects.
         task = workbuddy or not restricted and (bool(attachments) or wants_file)
@@ -1288,7 +1422,10 @@ class DesktopApp:
         def signature(values):
             return hashlib.sha256(json.dumps(values, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
-        stamp = signature(profile if workbuddy else [*profile[:3], scope, *profile[4:]])
+        # Doubao's native search is requested per turn. Keep the existing
+        # conversation when toggling it, still isolating owner and file scopes.
+        binding_scope = ('attachments' if allow_files else 'chat') if restricted else 'owner'
+        stamp = signature(profile if workbuddy else [*profile[:3], binding_scope, *profile[4:]])
         restored = None
         initial_target = None
 
@@ -1356,6 +1493,10 @@ class DesktopApp:
                            + '仅使用当前 App 的授权工具和所提供的文件。禁止操作系统设置、磁盘或其他会话。\n'
                            + context(new=not restored) + '\n' + sources + artifact + '\n当前任务：\n' + text
                            + f'\n\n首行 WEBRIGE-RESULT-{token}，末行 WEBRIGE-DONE-{token}，正文写在两行之间。')
+                if wants_file:
+                    request += f'\n若直接交付文件或图片，可省略回复标记。下行是请求结束标记，不要复述。\nWEBRIGE-INPUT-END-{token}'
+                existing = set(Path(output).glob('*')) if workbuddy and wants_file else set()
+                submitted_at = time.time_ns() if wants_file else 0
                 panel.stage(request, token, () if workbuddy else attachments, active, can_submit, self.remember_draft,
                             verify_destination=verify_destination)
             record = {'token': token, 'task': task, 'target': restored.get('target') if restored else initial_target}
@@ -1365,8 +1506,18 @@ class DesktopApp:
                               message='任务已提交。Windows 未能恢复输入前的剪贴板。')
             deadline = time.monotonic() + (300 if workbuddy else WAIT_SECONDS)
             next_deep = 0.0
+            next_card = 0.0
+            marked_at = None
+            action = None
             while active() and time.monotonic() < deadline:
                 time.sleep(0.2)
+                if wants_file and workbuddy:
+                    # The output directory is private to this turn. Never search the workspace.
+                    candidates = [p for p in Path(output).glob('*') if p not in existing and not p.name.startswith(('~', '.'))
+                                  and p.suffix.lower() in expected and p.is_file()]
+                    if len(candidates) == 1:
+                        action = ('output', candidates[0])
+                        break
                 try:
                     doc = panel.document()
                     fast = panel.document_text(doc)
@@ -1394,6 +1545,31 @@ class DesktopApp:
                                 and (workbuddy or panel.confirms_doubao_target(doc, target, record))):
                             record['target'] = target
                             remember(stamp, json.dumps(record, ensure_ascii=False))
+                    if wants_file:
+                        # A native attachment can precede, follow or replace the text markers.
+                        if answer and marked_at is None and not re.search(r'正在|生成中|处理中|稍等|请等|稍后|绘制中', answer):
+                            marked_at = time.monotonic()
+                        if not workbuddy and record.get('target') and time.monotonic() >= next_card:
+                            next_card = time.monotonic() + 0.8
+                            if panel.session_is_current(doc, record):
+                                action = panel.turn_artifact(doc, token, prefix, expected)
+                                if action == 'generating':
+                                    marked_at = None
+                                if action == 'unverified' and marked_at is None:
+                                    marked_at = time.monotonic()
+                                if not action:
+                                    tagged = panel.local_artifact(doc, prefix, Path.home() / 'Doubao' / 'chats')
+                                    if isinstance(tagged, Path) and tagged.suffix.lower() in expected:
+                                        action = ('local', tagged)
+                                    elif not action:
+                                        action = panel.tagged_download(doc, prefix, expected)
+                                if isinstance(action, tuple):
+                                    break
+                        if marked_at is not None and time.monotonic() - marked_at >= 8:
+                            self.on_event('log', stage='artifact_return', status='unverified',
+                                          message=f'未找到唯一可核验的{self.label}成果。')
+                            return '这次没能核对到可回传的附件，未发送。'
+                        continue
                 except (COMError, AcpError):
                     # 客户端重绘/切走时控件会短暂读不到；只有窗口真的没了才放弃。
                     if not panel.matches(panel.hwnd, visible=False):
@@ -1405,11 +1581,17 @@ class DesktopApp:
                     records = self.draft_records()
                     if any(item.get('token') == token for item in records):
                         self.write_draft_records([item for item in records if item.get('token') != token])
-                    if wants_file:
-                        answer += '\n' + self.deliver_artifact(panel, doc, prefix, Path(output), active)
                     return answer
             if not active():
                 raise TurnInterrupted()
+            if wants_file:
+                if isinstance(action, tuple):
+                    self.on_event('log', stage='artifact_return', status=action[0], message=f'已识别本轮{self.label}成果。')
+                    records = self.draft_records()
+                    if any(item.get('token') == token for item in records):
+                        self.write_draft_records([item for item in records if item.get('token') != token])
+                    return self.deliver_artifact(panel, record, action, prefix, Path(output), submitted_at, attachments, active)
+                raise AcpError(f'未取得{self.label}本轮可核验的附件，未发送。')
             raise AcpError(f'未取得{self.label}本次任务的已完成回复，请查看客户端。')
         except (COMError, OSError, RuntimeError) as error:
             if isinstance(error, AcpError):
@@ -1418,47 +1600,82 @@ class DesktopApp:
         finally:
             cleanup.close()
 
-    def deliver_artifact(self, panel, doc, prefix, output, active):
-        if not active() or not self.tools:
-            return '未提交微信附件。'
-        if self.key == 'workbuddy':
-            try:
-                candidates = [path for path in output.glob(prefix + '.*')
-                              if path.stem == prefix and path.suffix.lower() in ARTIFACT_EXTENSIONS]
-                if len(candidates) == 1:
-                    saved, _ = bounded_file(candidates[0], output)
-                    return self.send_artifact(saved)
-            except (OSError, ValueError):
-                pass
-            return 'WorkBuddy 未在本轮成果目录写入可核验的文件。'
-        directory = Path.home() / 'Doubao' / 'chats'
-        source = panel.local_artifact(doc, prefix, directory) if self.key == 'doubao' else None
-        if source is None:
-            directory = Path.home() / 'Downloads'
-            if not directory.is_dir():
-                return '请在客户端中查看成果。未找到可用的 Windows 下载目录。'
-            before = set(directory.glob(prefix + '.*'))
-            name = panel.download(doc, prefix)
-            if not name:
-                return '未找到可以核验的成果下载按钮。请在客户端查看结果。'
-            source = directory / name
-            if source in before:
-                return '下载目录已存在同名文件，无法核验本次成果。'
-        deadline = time.monotonic() + 12
-        while active() and time.monotonic() < deadline:
-            if source.is_file():
-                try:
-                    _, first = bounded_file(source, directory)
-                    time.sleep(0.35)
-                    _, second = bounded_file(source, directory)
-                    if (first.st_size, first.st_mtime_ns) != (second.st_size, second.st_mtime_ns):
-                        continue
-                    saved = copy_attachment(source, directory, output)
-                except (OSError, ValueError):
-                    return '无法验证客户端导出的成果。'
-                return self.send_artifact(saved)
-            time.sleep(0.3)
-        return '客户端没有完成文件下载，请查看客户端。'
+    def deliver_artifact(self, panel, record, action, prefix, output, submitted_at, attachments, active):
+        import filecmp
+        from PIL import Image
+        from zipfile import ZipFile, BadZipFile
+        mode, value = action
+
+        def current():
+            if mode == 'output':
+                return active() and self.key == 'workbuddy'
+            return active() and record.get('target') and panel.session_is_current(panel.document(), record)
+
+        unavailable = f'无法核对{self.label}本轮生成的附件，未发送。'
+        if not self.tools or not current():
+            return unavailable
+        try:
+            if mode in ('local', 'output'):
+                directory, source = (output if mode == 'output' else Path.home() / 'Doubao' / 'chats'), value
+                _, info = bounded_file(source, directory)
+                if max(info.st_mtime_ns, info.st_ctime_ns) < submitted_at or source.suffix.lower() not in ARTIFACT_EXTENSIONS:
+                    return unavailable
+            elif mode == 'download':
+                button, name = value
+                if not ARTIFACT_NAME.fullmatch(name) or Path(name).name != name:
+                    return unavailable
+                directory = Path.home() / 'Downloads'
+                source = directory / name
+                if not directory.is_dir() or os.path.lexists(source):
+                    return unavailable
+                with _WrgGuiMutex(timeout_ms=1500):
+                    if not current():
+                        return unavailable
+                    panel.invoke(button)
+            elif mode == 'copy':
+                directory = make_directory(output)
+                with _WrgGuiMutex(timeout_ms=1500):
+                    source = panel.copy_result_image(value, directory / (prefix + '.png'), current)
+                if not source:
+                    return unavailable
+            else:
+                return unavailable
+            for _ in range(40):
+                if not active():
+                    raise TurnInterrupted()
+                if source.is_file():
+                    _, before = bounded_file(source, directory)
+                    time.sleep(0.25)
+                    _, after = bounded_file(source, directory)
+                    if (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns):
+                        break
+                time.sleep(0.2)
+            else:
+                return '豆包图片尚未下载完成，未发送。'
+            if not current():
+                return unavailable
+            saved = source if mode in ('copy','output') else copy_attachment(source, directory, output)
+            suffix = saved.suffix.lower()
+            validate_document(saved)
+            if suffix in IMAGE_EXTENSIONS:
+                with Image.open(saved) as image:
+                    if (image.width * image.height > 40_000_000
+                            or image.format != Image.registered_extensions().get(suffix)):
+                        return unavailable
+                    image.load()
+            elif suffix in ('.xlsx', '.pptx', '.zip'):
+                with ZipFile(saved) as archive:
+                    member = {'.xlsx': 'xl/workbook.xml', '.pptx': 'ppt/presentation.xml'}.get(suffix)
+                    if member and member not in archive.namelist():
+                        return unavailable
+            if any(filecmp.cmp(item['path'], saved, shallow=False) for item in attachments):
+                return '返回的附件与输入原件相同，未重复发送。'
+            if not current():
+                return unavailable
+        except (OSError, ValueError, COMError, AcpError, BadZipFile, Image.DecompressionBombError):
+            return unavailable
+        # Never retry a submission when the WeChat receipt is uncertain.
+        return self.send_artifact(saved)
 
     def send_artifact(self, saved):
         result = wechat_tool('tools/call', {'name': 'send_file', 'arguments': {'path': str(saved)}}, self.tools)

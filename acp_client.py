@@ -28,7 +28,7 @@ PROMISE = re.compile(
 )
 PROMISE_NOTE = (
     '你上一条回复承诺要去查/让用户稍等，但本轮没有调用任何工具，用户不会再收到后续消息。'
-    '现在立刻用本轮可用的工具完成（例如 web_search 查资料、computer_info 看本机），然后在同一条回复里给出结果；'
+    '现在用本轮已授权且可用的工具完成，在同一条回复里给出实际结果。'
     '如果确实做不到，就直接说明做不到，不要再说「稍等」「我去查」「随后告诉你」。')
 
 
@@ -54,11 +54,22 @@ def inline_image(path, mime):
             from PIL import Image, ImageOps
 
             with Image.open(path) as original:
+                if original.width * original.height > 40_000_000:
+                    return None
                 photo = ImageOps.exif_transpose(original)
-                photo.thumbnail((2048, 2048))
-                with BytesIO() as buffer:
-                    photo.convert('RGB').save(buffer, 'JPEG', quality=88)
-                    data = buffer.getvalue()
+                # Preserve long screenshots when they fit. Budget pixels, not the long edge.
+                scale = (12_000_000 / (photo.width * photo.height)) ** 0.5
+                if scale < 1:
+                    photo.thumbnail((max(1, int(photo.width * scale)), max(1, int(photo.height * scale))))
+                photo = photo.convert('RGB')
+                for quality in (90, 78):
+                    with BytesIO() as buffer:
+                        photo.save(buffer, 'JPEG', quality=quality)
+                        data = buffer.getvalue()
+                    if len(data) <= INLINE_IMAGE_BYTES:
+                        break
+                    factor = (0.9 * INLINE_IMAGE_BYTES / len(data)) ** 0.5
+                    photo.thumbnail((max(1, int(photo.width * factor)), max(1, int(photo.height * factor))))
             mime = 'image/jpeg'
     except (ImportError, OSError, ValueError):
         return None

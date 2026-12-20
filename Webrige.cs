@@ -19,7 +19,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Webrige")]
 [assembly: System.Reflection.AssemblyProduct("Webrige")]
-[assembly: System.Reflection.AssemblyVersion("1.1.9.0")]
+[assembly: System.Reflection.AssemblyVersion("1.2.0.0")]
 
 internal static class Program
 {
@@ -1024,7 +1024,7 @@ internal sealed partial class WorkspaceWindow : Window
         var commit = new List<Action>();
         Action<string,string,int,int,int> add = delegate(string key, string title, int fallback, int lo, int hi)
         {
-            var box = Editor(Convert.ToString(Value(settings, key) ?? fallback), false);
+            var box = Editor(BoundedInteger(Convert.ToString(Value(settings, key) ?? fallback), fallback, lo, hi).ToString(), false);
             var entry = Column(Label(title, 12, true, "#52686B"), Gap(5), box);
             entry.Margin = new Thickness(0, 0, 14, 12);
             form.Children.Add(entry);
@@ -1034,7 +1034,7 @@ internal sealed partial class WorkspaceWindow : Window
         add("groupHistory", "群聊历史 · 0–200 轮", 12, 0, 200);
         add("replyBubbleLimit", "每条回复 · 1–10 个气泡", 3, 1, 10);
         add("replyDelayMs", "合并等待 · 0–10000 毫秒", 1500, 0, 10000);
-        add("imageWait", "图片重试 · 0–30 秒", 12, 0, 30);
+        add("imageWait", "图片重试 · 0–2 秒", 2, 0, 2);
         add("mentionWait", "单独 @ 后等待 · 0–60 秒", 15, 0, 60);
         var stickers = Toggle("尝试识别本地可读的微信表情", Preference(settings, "recognizeStickers"));
         var status = Label("", 12, true, "#0F665C");
@@ -1151,7 +1151,7 @@ internal sealed partial class WorkspaceWindow : Window
                 };
                 information.Children.Add(replyMode);
             }
-            information.Children.Add(isOwner ? (UIElement)Label("主人私聊 · 已含附件权限", 12, true, "#0F665C") : CapabilityOptions(captured, true));
+            information.Children.Add(isOwner ? (UIElement)Label("主人私聊 · 已含附件权限，搜索跟随引擎", 12, true, "#0F665C") : CapabilityOptions(captured, true));
             var options = new WrapPanel { Margin = new Thickness(0, 7, 0, 0) };
             Action<string, string> directory = delegate(string key, string label)
             {
@@ -1230,6 +1230,8 @@ internal sealed partial class WorkspaceWindow : Window
         Action<string, string> add = delegate(string key, string label)
         {
             var box = Toggle(label, Text(row, "capability").Split('+').Contains(key));
+            if (key == "research")
+                box.ToolTip = "DSH 开放搜索工具。豆包按提示使用客户端已有的搜索功能，实际可用性取决于当前模式。此项不授予文件权限。";
             box.Click += delegate {
                 SetFeature(row, key, box.IsChecked == true);
                 if (existing) Save();
@@ -1237,7 +1239,7 @@ internal sealed partial class WorkspaceWindow : Window
             panel.Children.Add(box);
         };
         add("attachments", "处理附件 · 读取与回传");
-        add("research", "联网搜索 · 仅 DSH");
+        add("research", "联网搜索 · DSH / 豆包");
         if (Text(row, "libraryFolder").Length > 0) add("library", "检索资料库 · DSH / Codex");
         return panel;
     }

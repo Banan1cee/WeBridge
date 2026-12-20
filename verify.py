@@ -322,6 +322,142 @@ class WeChatSendVerification(unittest.TestCase):
                 self.assertIsNone(gui._uia)
                 self.assertFalse(gui.calibrate_layout())
 
+    def test_native_provider_waits_only_for_the_bound_window_and_never_trusts_event_alone(self):
+        from importlib import import_module
+        from unittest.mock import Mock
+        import win32process
+        import uiautomation as auto
+        bridge = str(ROOT / 'transport-source/bridge')
+        with patch.object(sys, 'path', [bridge, *sys.path]), patch.dict(sys.modules, {'engine': Mock()}):
+            native = import_module('native_gui')
+            gui = native.NativeWeChatGUI.__new__(native.NativeWeChatGUI)
+            gui.main_hwnd, gui.pid, gui._uia = 42, 17, Mock()
+            with patch.object(win32process, 'GetWindowThreadProcessId', return_value=(1,17)) as pid, \
+                    patch.object(native.uia_boot, 'tree_state', return_value='shell'), \
+                    patch.object(native, 'wait_for_provider', return_value=False) as provider, \
+                    patch.object(auto, 'ControlFromHandle', return_value=Mock(NativeWindowHandle=42)), \
+                    patch.object(native, 'WeChatUIA', side_effect=lambda hwnd: Mock(hwnd=hwnd)):
+                self.assertIsNone(gui._get_uia(refresh=True))
+                self.assertIsNone(gui._get_uia(refresh=True))
+                provider.assert_called_once()
+                gui._last_provider_request = None
+                def switch(*args):
+                    pid.return_value = (1, 99)
+                    return True
+                provider.side_effect = switch
+                self.assertIsNone(gui._get_uia(refresh=True))
+                self.assertIsNone(gui._uia)
+
+    def test_native_warmup_excludes_wrong_account_and_keeps_controls_on_the_owning_thread(self):
+        from contextlib import nullcontext
+        from importlib import import_module
+        from unittest.mock import Mock
+        import uiautomation as auto
+        bridge = str(ROOT / 'transport-source/bridge')
+        engine = Mock(WEBRIGE_NATIVE_UIA=True, SEND_STATE={})
+        runtime = Mock(ACCOUNT={'verified': True, 'pid':17,'hwnd':42},
+                       gui_lock=threading.RLock(), UIA_CACHE={'u':Mock()}, gui=None)
+        runtime.foreground_is_moments.return_value = False
+        gui = runtime.new_window_driver.return_value
+        gui.main_hwnd, gui.pid = 42,17
+        with patch.object(sys, 'path', [bridge, *sys.path]), patch.dict(sys.modules, {'engine': engine}), \
+                patch.object(auto,'UIAutomationInitializerInThread',return_value=nullcontext()):
+            loop = import_module('loop_mixin')
+            with patch.object(loop,'G',engine):
+                runtime.account_send_allowed.return_value = False
+                loop.LoopMixin.warmup_native_chat(runtime)
+                runtime.new_window_driver.assert_not_called()
+                runtime.account_send_allowed.return_value = True
+                gui._get_uia.return_value._win.NativeWindowHandle = 99
+                loop.LoopMixin.warmup_native_chat(runtime)
+                runtime.uia_activity.set.assert_not_called()
+                gui._get_uia.return_value._win.NativeWindowHandle = 42
+                loop.LoopMixin.warmup_native_chat(runtime)
+                runtime.uia_activity.set.assert_called_once()
+                self.assertIsNone(gui._uia)
+                self.assertIsNone(runtime.UIA_CACHE['u'])
+                gui.last_uia_state = 'shell'
+                gui._get_uia.side_effect = [None, gui._get_uia.return_value]
+                gui.wake_chat_controls.side_effect = lambda allowed: allowed()
+                loop.LoopMixin.warmup_native_chat(runtime)
+                gui.wake_chat_controls.assert_called_once()
+                self.assertEqual(runtime.uia_activity.set.call_count, 2)
+
+    def test_chat_wake_requires_one_account_and_only_toggles_back_after_hiding(self):
+        from importlib import import_module
+        from unittest.mock import Mock
+        import win32api, win32gui, win32process
+        bridge = str(ROOT / 'transport-source/bridge')
+        with patch.object(sys, 'path', [bridge, *sys.path]), patch.dict(sys.modules, {'engine': Mock()}):
+            native = import_module('native_gui')
+            boot = native.uia_boot
+            gui = native.NativeWeChatGUI.__new__(native.NativeWeChatGUI)
+            gui.main_hwnd, gui.pid, gui.last_uia_state = 42, 17, 'shell'
+            allowed = Mock(return_value=True)
+            with patch.object(win32gui, 'IsWindow', return_value=True), \
+                    patch.object(win32gui, 'GetForegroundWindow', return_value=42) as foreground, \
+                    patch.object(win32process, 'GetWindowThreadProcessId', return_value=(1,17)), \
+                    patch.object(win32api, 'GetAsyncKeyState', return_value=0) as key, \
+                    patch.object(boot, 'low_integrity', return_value=False), \
+                    patch.object(boot, '_iter_windows', return_value=[{'hwnd':42}]), \
+                    patch.object(boot, 'account_window_candidates', return_value=[(42,17),(81,55)]) as accounts, \
+                    patch.object(boot,'_send_hotkey', return_value=True) as toggle, \
+                    patch.object(boot,'_wechat_hidden',side_effect=lambda _: toggle.call_count == 1), \
+                    patch.object(boot,'tree_state',side_effect=lambda *a,**kw: 'ok' if toggle.call_count == 2 else 'shell'):
+                self.assertFalse(gui.wake_chat_controls(allowed))
+                accounts.return_value = [(42,17)]
+                foreground.return_value = 87
+                self.assertFalse(gui.wake_chat_controls(allowed))
+                foreground.return_value = 42
+                key.return_value = 0x8000
+                self.assertFalse(gui.wake_chat_controls(allowed))
+                key.return_value = 0
+                self.assertFalse(gui.wake_chat_controls(lambda: False))
+                toggle.assert_not_called()
+                self.assertTrue(gui.wake_chat_controls(allowed))
+                self.assertEqual(toggle.call_count, 2)
+                self.assertFalse(gui.wake_chat_controls(allowed))
+                self.assertEqual(toggle.call_count, 2)
+
+    def test_native_watch_only_wakes_for_the_verified_window_and_can_fall_back_to_a_timeout(self):
+        from contextlib import contextmanager
+        from importlib import import_module
+        from unittest.mock import Mock
+        import uiautomation as auto
+        import win32process
+        bridge = str(ROOT / 'transport-source/bridge')
+        activity = threading.Event()
+        root = Mock(NativeWindowHandle=42, ProcessId=17)
+        account = {'hwnd': 42, 'pid': 17, 'verified': True}
+        seen = []
+
+        @contextmanager
+        def watch(element, callback):
+            seen.append(element)
+            callback.set()
+            yield True
+            seen.append('removed')
+
+        with patch.object(sys, 'path', [bridge, *sys.path]), patch.dict(sys.modules, {'engine': Mock()}):
+            native = import_module('native_gui')
+            with patch.object(win32process, 'GetWindowThreadProcessId', return_value=(1,17)), \
+                    patch.object(auto, 'ControlFromHandle', return_value=root), \
+                    patch.object(native, 'provider_events', watch):
+                def wait():
+                    return native.wait_for_chat_activity((42,17), account, activity, timeout=0)
+                account['verified'] = False
+                self.assertFalse(wait())
+                account['verified'] = True
+                root.ProcessId = 29
+                self.assertFalse(wait())
+                root.ProcessId = 17
+                self.assertTrue(wait())
+                self.assertTrue(wait())
+                self.assertEqual(seen, [root, 'removed'])
+                activity.clear()
+                with patch.object(auto, 'ControlFromHandle', side_effect=OSError()):
+                    self.assertFalse(wait())
+
     def test_chat_activity_wakes_a_cold_heartbeat_without_waiting_twenty_seconds(self):
         from importlib import import_module
         from unittest.mock import Mock
@@ -1200,6 +1336,101 @@ class Verification(unittest.TestCase):
         self.request('/api/reminders/ack', {'id': second['id'], 'uncertain': True})
         self.assertEqual(self.request('/api/reminders/due')['items'], [])
 
+    def test_local_filehelper_probe_has_only_a_fixed_recipient_and_expires_after_receipt(self):
+        command = {'type':'filehelper_check', 'account':self.account, 'chat':'private-1', 'text':'untrusted'}
+        allowed = lambda chat: self.request('/api/wechat/send-permission', {'chatId':chat})['allowed']
+        self.assertFalse(allowed('filehelper'))
+        self.service.desktop(dict(command, account='another'))
+        self.assertFalse(self.request('/api/reminders/due')['items'])
+        self.service.desktop(command)
+        self.service.desktop(command)
+        job = self.request('/api/reminders/due')['items'][0]
+        self.assertEqual(job['wxid'], 'filehelper')
+        self.assertRegex(job['text'], r'^Webrige 发送测试 \d{6}-[0-9a-f]{6}$')
+        self.assertTrue(allowed('filehelper'))
+        self.assertFalse(allowed('other'))
+        self.request('/api/reminders/ack', {'id':job['id'], 'ok':True})
+        self.assertFalse(allowed('filehelper'))
+        self.assertFalse(self.request('/api/reminders/due')['items'])
+        self.assertEqual(self.store.tasks(self.account)[0]['task_status'], 'sent')
+        self.assertEqual(self.store.tasks('another'), [])
+        self.assertFalse(self.harness.turns)
+
+    def test_a_confirmed_file_cannot_turn_a_later_engine_failure_into_a_delivery_error(self):
+        turn = self.store.add(self.account, 'private-1', 'local-1', 'user', 'test', delay=0)
+        row = self.store.next(self.account)
+        self.store.send_action(turn, self.account, 'private-1', 'test-file', 'file')
+        job = self.store.take_delivery(self.account, lambda _: True)
+        self.store.ack(self.account, job['id'], 'sent')
+        self.store.finish(row, 'engine error', 'failed')
+        task = self.store.tasks(self.account)[0]
+        self.assertEqual(task['task_status'], 'failed')
+        self.assertFalse(task['delivery_failed'])
+        self.assertIn('微信已确认', task['receipt'])
+
+    def test_manual_retry_uses_new_ids_and_only_unsent_bubbles(self):
+        self.harness.action = lambda _: '第一句。第二句。第三句。'
+        self.incoming()
+        first = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+        self.request('/api/reminders/ack', {'id':first['id'], 'ok':True})
+        second = self.request('/api/reminders/due')['items'][0]
+        self.request('/api/reminders/progress', {'id':second['id'], 'phase':'editor'})
+        self.assertEqual(self.store.tasks(self.account)[0]['progress'], '检查输入框')
+        self.request('/api/reminders/ack', {'id':second['id'], 'ok':False, 'error':'wechat_draft_present'})
+        last = self.store.history(self.account, 'private-1')[-1]
+        self.assertEqual(last['retry_id'], second['id'])
+        self.assertTrue(last['delivery_failed'])
+        self.assertIn('检查输入框', last['task_detail'])
+        command = dict(type='retry_reply', account=self.account, chat='private-1', id=second['id'])
+        self.service.desktop(dict(command, chat='group@chatroom'))
+        self.assertFalse(self.request('/api/reminders/due')['items'])
+        self.service.desktop(command)
+        self.service.desktop(command)
+        self.request('/api/reminders/ack', {'id':second['id'], 'ok':True})
+        for text in ['第二句。','第三句。']:
+            item = self.request('/api/reminders/due')['items'][0]
+            self.assertEqual(item['text'], text)
+            self.assertNotIn(item['id'], (first['id'],second['id']))
+            self.request('/api/reminders/ack', {'id':item['id'], 'ok':True})
+        self.assertFalse(self.request('/api/reminders/due')['items'])
+        self.assertEqual(self.store.tasks(self.account)[0]['task_status'], 'sent')
+
+    def test_started_input_cannot_be_requeued_and_disconnect_frees_the_next_turn(self):
+        self.harness.action = lambda _: '第一句。第二句。'
+        self.incoming()
+        job = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+        self.request('/api/reminders/progress', {'id':job['id'], 'phase':'input'})
+        self.request('/api/reminders/ack', {'id':job['id'], 'ok':False, 'error':'uia_unavailable'})
+        last = self.store.history(self.account, 'private-1')[-1]
+        self.assertNotIn('retry_id', last)
+        self.assertEqual(last['task_status'], 'uncertain')
+        self.service.desktop(dict(type='retry_reply', account=self.account, chat='private-1', id=job['id']))
+        self.assertFalse(self.request('/api/reminders/due')['items'])
+        self.incoming(msg_id='two')
+        job = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+        self.service.bind_bridge()
+        self.assertEqual(self.store.delivery_status(job['id']), 'uncertain')
+        self.assertFalse(self.store.lease)
+        self.assertIsNone(self.store.take_delivery(self.account, lambda row: True))
+
+    def test_expired_or_unauthorized_text_cannot_be_retried(self):
+        self.incoming()
+        job = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+        self.request('/api/reminders/ack', {'id':job['id'], 'ok':False, 'error':'uia_tree_not_ready'})
+        retry = dict(type='retry_reply', account=self.account, chat=job['wxid'], id=job['id'])
+        settings = self.settings.read_text('utf8')
+        self.settings.write_text(json.dumps(dict(wechatAccount=self.account, routes=[])), 'utf8')
+        self.service.desktop(retry)
+        self.assertEqual(self.store.delivery_status(job['id']), 'failed')
+        self.settings.write_text(settings, 'utf8')
+        with self.store.lock, self.store.db:
+            self.store.db.execute('UPDATE deliveries SET enqueued_at=enqueued_at-601')
+            self.store.retry_cleanup_at = 0
+        self.service.desktop(retry)
+        self.assertFalse(self.request('/api/reminders/due')['items'])
+        self.assertNotIn('retry_id', self.store.history(self.account, job['wxid'])[-1])
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM deliveries WHERE body<>''").fetchone()[0], 0)
+
     def test_unavailable_wechat_controls_report_why_generated_reply_was_not_sent(self):
         self.harness.action = lambda _: '第一句。\n\n第二句。'
         self.incoming()
@@ -2023,6 +2254,31 @@ with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
         self.assertIn('微信已确认发出', reply['text'])
         self.assertIn('"verifiedOwner": true', self.harness.turns[0][3])
         self.request('/api/reminders/ack', {'id': reply['id'], 'ok': True})
+
+    def test_tray_restore_requires_a_hidden_window_and_preserves_the_activation_guard(self):
+        from importlib import import_module
+        from unittest.mock import Mock
+        import win32gui
+        bridge = str(ROOT / 'transport-source/bridge')
+        with patch.object(sys, 'path', [bridge, *sys.path]), patch.dict(sys.modules):
+            activation = import_module('window_activation')
+            boot = import_module('uia_boot')
+            allowed = Mock(return_value=True)
+            with patch.object(win32gui,'IsWindow',return_value=True), \
+                    patch.object(win32gui,'IsWindowVisible',return_value=True) as visible, \
+                    patch.object(boot,'low_integrity',return_value=False), \
+                    patch.object(boot,'click_tray_icon',return_value=True) as tray, \
+                    patch.object(activation,'activate') as activate:
+                self.assertFalse(activation.restore_from_tray(42,allowed))
+                visible.return_value = False
+                self.assertFalse(activation.restore_from_tray(42,lambda: False))
+                tray.assert_not_called()
+                self.assertTrue(activation.await_attachment_foreground(
+                    42, lambda _: tray.called, allowed, lambda _: None, tray=True))
+                activate.assert_not_called()
+                self.assertTrue(tray.call_args.kwargs['allowed']())
+                allowed.return_value = False
+                self.assertFalse(tray.call_args.kwargs['allowed']())
 
     def test_attachment_waits_for_delayed_foreground_within_a_bounded_budget(self):
         import importlib.util

@@ -59,14 +59,26 @@ def activate(hwnd):
     return win32gui.GetForegroundWindow() == hwnd
 
 
-def await_attachment_foreground(hwnd, foreground, allowed, sleep=time.sleep):
+def restore_from_tray(hwnd, allowed, log=None):
+    """Ask the verified WeChat instance to restore itself before showing its HWND."""
+    import uia_boot
+    import win32gui
+    if not hwnd or not allowed() or not win32gui.IsWindow(hwnd) or win32gui.IsWindowVisible(hwnd):
+        return False
+    if uia_boot.low_integrity() is not False:
+        return False
+    return uia_boot.click_tray_icon(hwnd, log=log, allowed=lambda: allowed() and not win32gui.IsWindowVisible(hwnd))
+
+
+def await_attachment_foreground(hwnd, foreground, allowed, sleep=time.sleep, *, tray=False):
     """Give the bound window time to restore before any attachment input."""
-    for _ in range(3):
+    for attempt in range(3):
         if not allowed():
             return False
         if foreground(hwnd):
             return True
-        activate(hwnd)
+        if not (tray and attempt == 0 and restore_from_tray(hwnd, allowed)):
+            activate(hwnd)
         # SetForegroundWindow may fail before ShowWindowAsync has been handled,
         # or the foreground handle may still name the previously active window.
         for _ in range(8):

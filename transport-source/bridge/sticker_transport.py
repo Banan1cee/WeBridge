@@ -422,7 +422,8 @@ def quarantined_input_value(gui, hwnd, aliases):
 
 def guarded_send(gui, uia, hwnd, aliases, path, root, db, username, gate,
                  account_valid, activity_allowed, desktop=None, image_check=None,
-                 sleep=time.sleep, confirm_timeout=5.0, path_validator=None, strict_receipt=False):
+                 sleep=time.sleep, confirm_timeout=5.0, path_validator=None, strict_receipt=False,
+                 progress=None):
     """One paste and at most one Enter; the caller owns send_lock + gui_lock.
 
     gate must reread disk and backend generation. Returns structured evidence,
@@ -501,6 +502,8 @@ def guarded_send(gui, uia, hwnd, aliases, path, root, db, username, gate,
             except Exception as exc:                       # noqa: BLE001
                 return 'guard read failed: %r' % (exc,)
 
+        if progress:
+            progress('editor')
         control = guard(require_focus=False)
         if control is None:
             problem = guard_problem() or 'unknown guard state'
@@ -537,6 +540,8 @@ def guarded_send(gui, uia, hwnd, aliases, path, root, db, username, gate,
             return result('cancelled', 'input acquired a draft before paste')
         if not gui.copy_files_to_clipboard([approved]):
             return result('failed', 'unable to prepare attachment clipboard')
+        if progress:
+            progress('input')
         control = guard()
         if control is None or not _is_blank(desktop.value(control)) or not desktop.clipboard_matches(approved):
             return result('cancelled', 'target/focus/switch/draft/clipboard changed before paste')
@@ -575,6 +580,8 @@ def guarded_send(gui, uia, hwnd, aliases, path, root, db, username, gate,
                           draft_may_remain=True, draft_observed=draft_observed)
         attempted_enter = True
         gui._input.key(0x0D)  # exactly one Enter, never Ctrl+Enter or retry
+        if progress:
+            progress('receipt')
         outcome = confirm_delivery(db, username, baseline, identity, gate,
                                    timeout=confirm_timeout, sleep=sleep,
                                    marker=_file_marker(approved), strict=strict_receipt)

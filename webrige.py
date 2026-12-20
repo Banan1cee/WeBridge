@@ -174,7 +174,7 @@ class BridgeSupervisor:
                 stop_file.unlink(missing_ok=True)
                 if not self.service.stop.is_set():
                     # The transport explicitly requests relaunch with exit 7.
-                    # Keep its existing delivery lease if Enter may have landed.
+                    # bind_bridge fenced any in-flight job as uncertain before relaunch.
                     now = time.monotonic()
                     if (exit_code == 7 and now - self.last_auto_restart >= 300 and account
                             and account_directory(settings_at(self.service.settings_path)) == account):

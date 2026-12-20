@@ -37,6 +37,56 @@ def _hidden(command, timeout):
                           timeout=timeout, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
 
+def chat_control_counts(hwnd, pid):
+    """Limit diagnostics to structure. Do not retrieve window titles, chat names or values."""
+    import win32gui
+    import win32process
+    import uiautomation as auto
+    from uiautomation.uiautomation import _AutomationClient
+    roots = [hwnd]
+    def collect(child, unused):
+        if (len(roots) < 12 and win32gui.IsWindowVisible(child)
+                and win32process.GetWindowThreadProcessId(child)[1] == pid):
+            roots.append(child)
+        return True
+    win32gui.EnumChildWindows(hwnd, collect, None)
+    client = _AutomationClient.instance().IUIAutomation
+    editor = client.CreatePropertyCondition(auto.PropertyId.ControlTypeProperty, auto.ControlType.EditControl)
+    session = client.CreatePropertyCondition(auto.PropertyId.ControlTypeProperty, auto.ControlType.ListControl)
+    counts = dict(windows=len(roots), children=0, editors=0, lists=0, failed=0)
+    # Some clients only expose Windows' default window and panes. A provider
+    # count helps diagnose those shells, but is never evidence for sending.
+    try:
+        has_provider = ctypes.WinDLL('UIAutomationCore').UiaHasServerSideProvider
+        has_provider.argtypes = [ctypes.c_void_p]
+        has_provider.restype = ctypes.c_int
+        counts['native_providers'] = sum(bool(has_provider(h)) for h in roots)
+    except (OSError, AttributeError):
+        pass
+    try:
+        import comtypes.client
+        accessible = comtypes.client.GetModule('oleacc.dll').IAccessible
+        get_object = ctypes.OleDLL('oleacc').AccessibleObjectFromWindow
+        get_object.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(comtypes.GUID),
+                               ctypes.POINTER(ctypes.POINTER(accessible))]
+        for handle in roots:
+            obj = ctypes.POINTER(accessible)()
+            get_object(handle, 0xFFFFFFFC, ctypes.byref(accessible._iid_), ctypes.byref(obj))
+            counts['legacy_children'] = max(counts.get('legacy_children', 0), obj.accChildCount)
+    except Exception:
+        pass
+    for handle in roots:
+        try:
+            el = auto.ControlFromHandle(handle).Element
+            if handle == hwnd:
+                counts['children'] = el.FindAll(4, client.CreateTrueCondition()).Length
+            counts['editors'] = max(counts['editors'], el.FindAll(7, editor).Length)
+            counts['lists'] = max(counts['lists'], el.FindAll(7, session).Length)
+        except Exception:
+            counts['failed'] += 1
+    return counts
+
+
 def uia_probe(handle, selected, directory=''):
     """Inspect the exact Bridge HWND without focusing it or sending input."""
     import psutil
@@ -69,7 +119,18 @@ def uia_probe(handle, selected, directory=''):
         return {'ok': False, 'detail': '核验期间微信窗口已变化，请重新检查。'}
     state = uia_boot.tree_state(hwnd, timeout=1.5, account_window=True, verified=True)
     if state == 'shell':
-        return {'ok': False, 'fallback': True, 'detail': '账号已核验，微信只提供了窗口外壳。请打开微信聊天页。桥接收到新消息时会重新检查，控件不可用时暂停发送。'}
+        try:
+            counts = chat_control_counts(hwnd, pid)
+        except Exception:
+            counts = {}
+        detail = '账号已核验，微信只提供了窗口外壳。'
+        if counts and not counts['failed']:
+            if counts['editors'] or counts['lists']:
+                detail = '账号已核验。微信未提供可核验的聊天控件。'
+            elif counts.get('native_providers') == 0:
+                detail = '账号已核验，Windows 只读到窗口外壳，微信没有提供原生 UIA 控件。'
+            detail += '检测到 %d 个编辑框、%d 个列表。' % (counts['editors'], counts['lists'])
+        return {'ok': False, 'fallback': True, 'controls': counts, 'detail': detail + '桥接收到新消息时会重新检查，控件不可用时暂停发送。'}
     if state != 'ok':
         return {'ok': False, 'detail': '未能读取微信控件，请确认微信主窗口可用后重试。'}
     return {'ok': True, 'detail': '已读到所选账号微信主窗口的原生会话列表或聊天输入框。'}

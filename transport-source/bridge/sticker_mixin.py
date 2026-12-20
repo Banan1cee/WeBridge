@@ -102,7 +102,7 @@ class StickerMixin:
                                         and int(self.ACCOUNT.get('hwnd') or 0) == hwnd
                                         and self.sticker_account_evidence_allowed() and self.wechat_window_alive())
 
-                            ready = await_attachment_foreground(hwnd, desktop.foreground, still_bound)
+                            ready = await_attachment_foreground(hwnd, desktop.foreground, still_bound, tray=True)
                         if not ready:
                             G.log_throttled('sticker-window-not-ready',
                                             '[sticker] stage=foreground result=failed reason=window_not_ready',
@@ -144,6 +144,10 @@ class StickerMixin:
                                 if uia is not None:
                                     uia = native_send_driver(uia)
                                     break
+                                if attempt == 1 and getattr(current_gui, 'last_uia_state', '') == 'shell':
+                                    current_gui.wake_chat_controls(
+                                        lambda: gate_open() and self.ACCOUNT.get('hwnd') == hwnd
+                                        and self.account_send_allowed('附件唤醒') and self.wechat_window_alive())
                                 if attempt < 3:
                                     G.time.sleep(0.15 * (attempt + 1))
                         else:
@@ -192,6 +196,9 @@ class StickerMixin:
                         G.SEND_STATE['start'] = G.time.time()
                         try:
                             options = {'path_validator': attachment_validate, 'strict_receipt': True, 'confirm_timeout': 20.0} if attachment_validate else {}
+                            if attachment_validate and hasattr(self, 'delivery_progress'):
+                                options['progress'] = self.delivery_progress
+                                self.delivery_progress('target')
                             outcome = G.guarded_sticker_send(current_gui, uia, hwnd, aliases, path, directory, self.db, canonical, gate=transaction_gate, account_valid=pinned_account_valid, activity_allowed=lambda: self.sticker_activity_allowed(canonical), desktop=desktop, **options)
                             if not isinstance(outcome, dict) or outcome.get('status') not in {'confirmed', 'unconfirmed', 'failed', 'cancelled'}:
                                 raise ValueError('unknown attachment result')

@@ -215,7 +215,7 @@ class WindowMixin:
                 return (win32gui.GetForegroundWindow() == target and win32gui.IsWindowVisible(target)
                         and not win32gui.IsIconic(target))
 
-            return bool(await_attachment_foreground(hwnd, visible_foreground, allowed) and allowed() and fn())
+            return bool(await_attachment_foreground(hwnd, visible_foreground, allowed, tray=True) and allowed() and fn())
         if not hwnd:
             if require_foreground:
                 G.log('前台发送：找不到已选微信窗口，本次未发送')

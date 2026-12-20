@@ -56,7 +56,7 @@ try {
         Get-ChildItem -LiteralPath (Join-Path $bridgeSource $folder) -File |
             Where-Object Name -ne 'visual_reply.py' | Copy-Item -Destination $targetFolder
     }
-    foreach ($filename in @('webrige.py','bridge_entry.py','acp_client.py','codex_client.py','conversation.py','media_features.py','harness_permissions.mjs',
+    foreach ($filename in @('webrige.py','bridge_entry.py','acp_client.py','codex_client.py','conversation.py','delivery_status.py','media_features.py','harness_permissions.mjs',
         'engines.py','desktop_client.py','attachments.py','file_requests.py','wechat_tools.py','wechat_accounts.py','diagnostics.py','persona_engine.py','document_ops.py','image_ocr.py','reply_format.py','Theme.xaml','Webrige.ico')) {
         Copy-Item -LiteralPath $filename -Destination $stageRoot
     }

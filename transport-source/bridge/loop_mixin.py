@@ -237,9 +237,50 @@ class LoopMixin:
             G.log('UIA 诊断（原因C）：微信 %s，候选 RVA %d 个（%s），补丁写了但 mmui 没出现' % (ver, len(cands), '版本表命中' if known is not None else '靠特征扫描'))
             G.log('    → 重启微信后立刻重试；仍失败说明该版本的保护变了，等库更新')
 
+    def warmup_native_chat(self):
+        """Warm only the verified window. COM controls stay on their owning thread."""
+        from uiautomation import UIAutomationInitializerInThread
+        with UIAutomationInitializerInThread():
+            if (G.SEND_STATE.get('active') or self.foreground_is_moments()
+                    or not self.selected_window_ready() or not self.ACCOUNT.get('verified')
+                    or not self.wechat_window_alive()):
+                return
+            key = self.ACCOUNT.get('hwnd'), self.ACCOUNT.get('pid')
+            if not all(key) or not self.account_send_allowed('预热微信控件'):
+                return
+            with self.gui_lock:
+                if G.SEND_STATE.get('active') or key != (self.ACCOUNT.get('hwnd'), self.ACCOUNT.get('pid')):
+                    return
+                self.UIA_CACHE['u'] = None
+                if self.gui is None:
+                    self.gui = self.new_window_driver()
+                driver = self.gui
+                if (driver.main_hwnd, driver.pid) != key:
+                    return
+                uia = driver._get_uia(refresh=True)
+                if uia is None and getattr(driver, 'last_uia_state', '') == 'shell':
+                    def still_selected():
+                        return bool(not G.SEND_STATE.get('active') and self.ACCOUNT.get('verified')
+                                    and key == (self.ACCOUNT.get('hwnd'), self.ACCOUNT.get('pid'))
+                                    and self.wechat_window_alive() and self.account_send_allowed('启动时唤醒微信'))
+                    if driver.wake_chat_controls(still_selected):
+                        uia = driver._get_uia(refresh=True)
+                ok = bool(uia and getattr(uia._win, 'NativeWindowHandle', 0) == key[0]
+                          and key == (self.ACCOUNT.get('hwnd'), self.ACCOUNT.get('pid'))
+                          and self.ACCOUNT.get('verified') and self.wechat_window_alive())
+                driver._uia = None
+            G.log('[delivery] stage=warmup chat_controls=%s' % ok)
+            if ok and getattr(self, 'uia_activity', None):
+                self.uia_activity.set()
+
     def warmup(self):
         """启动后预热发送通道，避免第一条回复慢 5~10 秒。"""
         if getattr(G, 'WEBRIGE_NATIVE_UIA', False):
+            G.time.sleep(1)
+            try:
+                self.warmup_native_chat()
+            except Exception as exc:
+                G.log_warn('微信控件预热失败：' + type(exc).__name__)
             return
         G.time.sleep(3)
         try:
@@ -358,6 +399,7 @@ class LoopMixin:
         native_window = (0, 0)
         native_state = None
         while True:
+            busy = True
             try:
                 resting = False
                 uia_now = None
@@ -461,7 +503,12 @@ class LoopMixin:
                 # provider for each reply, without waiting for the next heartbeat.
                 cold = bool(native_window[0] and native_state != 'ok')
                 if cold:
-                    if activity.wait(5):
+                    if native_state == 'shell' and not busy:
+                        from native_gui import wait_for_chat_activity
+                        changed = wait_for_chat_activity(native_window, self.ACCOUNT, activity)
+                    else:
+                        changed = activity.wait(5)
+                    if changed:
                         G.time.sleep(0.25)
                     activity.clear()
                 else:

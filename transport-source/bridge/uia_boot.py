@@ -509,7 +509,7 @@ def _send_hotkey(log=None) -> bool:
         return False
 
 
-def wake_by_hotkey(hwnd: int, log=None, wait: float = 3.0) -> bool:
+def wake_by_hotkey(hwnd: int, log=None, wait: float = 3.0, *, allowed=None, ready=None) -> bool:
     """用 Ctrl+Alt+W 唤醒微信并等控件树重建。
 
     热键是**开关式**的：窗口正常时按一下会把微信缩回托盘。所以只在树坏掉时
@@ -524,20 +524,26 @@ def wake_by_hotkey(hwnd: int, log=None, wait: float = 3.0) -> bool:
 
     if not hwnd:
         return False
-    if tree_state(hwnd, timeout=0.6) == "ok":
+    def has_controls(timeout):
+        return ready() if ready is not None else tree_state(hwnd, timeout=timeout) == "ok"
+    if has_controls(0.6):
         return True
 
     for attempt in range(2):
+        if allowed is not None and not allowed(attempt):
+            return False
         if not _send_hotkey(log=log):
             return False
         deadline = time.monotonic() + max(0.8, float(wait))
         while time.monotonic() < deadline:
-            if tree_state(hwnd, timeout=0.5) == "ok":
+            if has_controls(0.5):
                 say("UIA 自检：Ctrl+Alt+W 已唤醒微信，控件树恢复")
                 return True
+            if not attempt and allowed is not None and _wechat_hidden(hwnd):
+                break
             time.sleep(0.25)
         if attempt == 0:
-            say("UIA 自检：第一次热键后控件树仍是空壳，再按一次（热键是开关式）")
+            say("UIA 自检：第一次唤醒后尚未读到微信聊天控件")
     return False
 
 

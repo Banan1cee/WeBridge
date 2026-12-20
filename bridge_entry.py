@@ -21,6 +21,7 @@ DELIVERY_ID = ContextVar('delivery_id', default=None)
 TEXT_WINDOW = ContextVar('text_window', default=None)
 sys.path.insert(0, str(ROOT))
 from attachments import fingerprint, make_directory
+from delivery_status import DISCOVERY, NOTES
 from conversation import group_mentions_only, routes, settings_at, option
 from media_features import asr_runtime, section, sticker_enabled
 from wechat_accounts import account_directory
@@ -65,6 +66,17 @@ moments.MomentsReader = DisabledMoments
 
 
 class WebrigeBridge(BridgeRuntime):
+    def delivery_progress(self, phase):
+        """Only report stage names. Never retry an input because reporting failed."""
+        from runtime_kernel_api import KernelApiError
+        identifier = DELIVERY_ID.get()
+        if identifier:
+            try:
+                self.delivery_api.post('/api/reminders/progress', json={'id': identifier, 'phase': phase},
+                                       timeout=0.6, require_ok=False)
+            except KernelApiError:
+                bridge.log('[delivery] progress unavailable: ' + phase)
+
     def make_listener(self, listener_type):
         from live_listener import LiveListener
 
@@ -564,13 +576,32 @@ class WebrigeBridge(BridgeRuntime):
                 finally:
                     TEXT_WINDOW.reset(token)
                     bridge.log('[delivery] stage=text elapsed_ms=%d' % ((time.monotonic() - started) * 1000))
-            outcome = submit()
-            if outcome is False:
+            for attempt in range(2):
+                outcome = submit()
+                if outcome is not False:
+                    break
                 result = last_result()
-                if result and result.reason in ('uia_tree_not_ready', 'uia_unavailable', 'uia_foreground_unavailable', 'uia_clipboard_unavailable',
-                                                'uia_editor_focus_unavailable', 'uia_editor_changed', 'wechat_pointer_failed',
-                                                'wechat_obscured', 'wechat_draft_present', 'wechat_editor_unverified'):
+                if result is None or result.may_have_sent:
+                    return SendResult('uncertain', 'receipt_unavailable', True)
+                if result.reason in DISCOVERY and bridge.uia_boot and bridge.uia_boot.low_integrity():
+                    return SendResult('not_sent', 'restricted_desktop')
+                # Only missing controls or a window still restoring qualify.
+                # The first attempt must have stopped before opening a chat or touching input.
+                if (attempt or kind != 'reply' or result.status != 'not_sent' or result.reason not in DISCOVERY):
+                    return result if result.reason in NOTES else False
+                self.delivery_progress('refresh')
+                time.sleep(0.35)
+                if self.db is not db or not self.media_allowed(identifier) or not self.account_send_allowed('发送前复查'):
+                    return SendResult('not_sent', 'uia_gate_changed')
+                # The foreground was already restored and queried several times.
+                # An empty tree cannot be fixed by activating the same window again.
+                refreshed = self.recover_uia('重新读取微信控件')
+                if not refreshed and result.reason == 'uia_tree_not_ready':
                     return result
+            if isinstance(outcome, SendResult) and outcome.handled:
+                self.delivery_progress('receipt')
+                if baseline is None:
+                    return SendResult('uncertain', 'receipt_unavailable', True)
             if baseline is not None and isinstance(outcome, SendResult) and outcome.may_have_sent:
                 started = time.monotonic()
                 with self.send_lock:
@@ -581,19 +612,24 @@ class WebrigeBridge(BridgeRuntime):
                            ((time.monotonic() - started) * 1000, proof['status']))
                 if proof['status'] == 'confirmed':
                     return True
+                return SendResult('uncertain', 'receipt_missing', True)
             return outcome
 
         def dispatch(item, text):
             context = DELIVERY_ID.set(item['id'])
             try:
                 return send_item(item, text)
+            except Exception as exc:
+                bridge.log('[delivery] result unknown: ' + type(exc).__name__)
+                return SendResult('uncertain', 'receipt_unavailable', True)
             finally:
                 DELIVERY_ID.reset(context)
 
         def ack(item, ok, error, *, uncertain=False):
             return api.post('/api/reminders/ack', json={'id': item['id'], 'ok': ok, 'uncertain': uncertain, 'error': error})
 
-        runner = ReminderRunner(fetch=lambda: api.get('/api/reminders/due'), send=dispatch, ack=ack, log=bridge.log)
+        runner = ReminderRunner(fetch=lambda: api.get('/api/reminders/due'), send=dispatch, ack=ack,
+                                log=bridge.log, idle_wait=1.0)
 
         def run_deliveries():
             from uiautomation import UIAutomationInitializerInThread

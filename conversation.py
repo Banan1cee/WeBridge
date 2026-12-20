@@ -18,6 +18,7 @@ from acp_client import AcpError, SessionResumeError, TurnInterrupted
 from attachments import bounded_file, copy_attachment, make_directory, media_item, safe_name, validate_document
 from file_requests import FileMemory, Request as FileRequest, SEND as SEND_REQUEST, STOP as STOP_SEND, EDIT, FORMAT, reference_only
 from desktop_client import APPS
+import delivery_status as delivery
 from media_features import choose_sticker, choose_voice, sticker_enabled, voice_config
 from persona_engine import compose
 from reply_format import wechat_bubbles
@@ -219,6 +220,7 @@ class Store:
         self.db = sqlite3.connect(filename, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.lease = 0
+        self.retry_cleanup_at = 0
         with self.db:
             self.db.executescript('''
                 CREATE TABLE IF NOT EXISTS turns (
@@ -240,6 +242,7 @@ class Store:
                   PRIMARY KEY(account,chat,source)
                 );
                 CREATE INDEX IF NOT EXISTS turns_chat ON turns(account,chat,id);
+                CREATE INDEX IF NOT EXISTS turns_account_latest ON turns(account,id);
                 CREATE INDEX IF NOT EXISTS deliveries_turn ON deliveries(turn);
                 CREATE INDEX IF NOT EXISTS turns_waiting ON turns(id) WHERE state='queued';
                 CREATE INDEX IF NOT EXISTS deliveries_waiting ON deliveries(account,id) WHERE state='queued';
@@ -269,7 +272,14 @@ class Store:
             if 'capability' not in columns:
                 self.db.execute("ALTER TABLE deliveries ADD COLUMN capability TEXT NOT NULL DEFAULT ''")
                 self.db.execute("UPDATE deliveries SET state='cancelled', body='' WHERE state='queued'")
+            for field, default in [('enqueued_at', 'REAL NOT NULL DEFAULT 0'), ('finished_at', 'REAL NOT NULL DEFAULT 0'),
+                                   ('trace', "TEXT NOT NULL DEFAULT '[]'"), ('reason', "TEXT NOT NULL DEFAULT ''")]:
+                if field not in columns:
+                    self.db.execute(f'ALTER TABLE deliveries ADD COLUMN {field} {default}')
             columns = {row['name'] for row in self.db.execute('PRAGMA table_info(turns)')}
+            for field in ('started_at', 'finished_at'):
+                if field not in columns:
+                    self.db.execute(f'ALTER TABLE turns ADD COLUMN {field} REAL NOT NULL DEFAULT 0')
             if 'details' not in columns:
                 self.db.execute("ALTER TABLE turns ADD COLUMN details TEXT NOT NULL DEFAULT '{}'")
             if 'queued_at' not in columns:
@@ -279,7 +289,10 @@ class Store:
             if 'ready_at' not in columns:
                 self.db.execute("ALTER TABLE turns ADD COLUMN ready_at REAL NOT NULL DEFAULT 0")
             self.recover_sending()
-            self.db.execute("UPDATE deliveries SET state='cancelled', body='' WHERE state='queued' AND purpose='approval'")
+            self.db.execute("UPDATE deliveries SET body='' WHERE state IN ('failed','cancelled') AND body<>'' AND enqueued_at<?",
+                            (time.time() - delivery.RETRY_SECONDS,))
+            self.db.execute("UPDATE deliveries SET state='cancelled', body='' WHERE state='queued' "
+                            "AND (purpose='approval' OR capability='filehelper_check')")
             self.db.execute("UPDATE deliveries SET state='cancelled', body='' WHERE state='queued' AND purpose IN ('file','moment','pat')")
             self.db.execute('DELETE FROM seen WHERE stamp < ?', (int(time.time()) - 7 * 86400,))
             self.db.execute('DELETE FROM ambient WHERE created < ?', (int(time.time()) - 30 * 86400,))
@@ -334,7 +347,7 @@ class Store:
                 "AND earlier.state='queued' AND earlier.id<current.id) ORDER BY current.id LIMIT 1",
                 (account, PREVIEW, now)).fetchone()
             if row:
-                self.db.execute("UPDATE turns SET state='running' WHERE id=?", (row['id'],))
+                self.db.execute("UPDATE turns SET state='running', started_at=? WHERE id=?", (now, row['id']))
             return row
 
     def finish(self, row, reply, status, voice=False, sticker='', emote='', pat=False, capability='', feedback='', bubbles=3):
@@ -346,10 +359,11 @@ class Store:
                     "SELECT purpose FROM deliveries WHERE turn=? AND purpose IN ('file','file_feedback') "
                     "ORDER BY id DESC LIMIT 1", (row['id'],)).fetchone()
                 if last_file and last_file['purpose'] == 'file_feedback':
-                    return self.db.execute("UPDATE turns SET state='failed' WHERE id=? AND state='running'",
-                                           (row['id'],)).rowcount == 1
+                    return self.db.execute("UPDATE turns SET state='failed', finished_at=? WHERE id=? AND state='running'",
+                                           (time.time(), row['id'])).rowcount == 1
             display = reply + ' ' + emote if emote else reply
-            match = self.db.execute("UPDATE turns SET state=?, reply=? WHERE id=? AND state='running'", (status, display, row['id']))
+            match = self.db.execute("UPDATE turns SET state=?, reply=?, finished_at=? WHERE id=? AND state='running'",
+                                    (status, display, time.time(), row['id']))
             if match.rowcount != 1:
                 return False
             if row['chat'] == PREVIEW:
@@ -382,7 +396,8 @@ class Store:
 
     def history(self, account, chat, limit=40, before=None):
         with self.lock:
-            sql = 'SELECT id,chat,sender,text,reply,state,created FROM turns WHERE account=? AND chat=?'
+            timing = ',queued_at,started_at,finished_at' if before is None and chat != PREVIEW else ''
+            sql = 'SELECT id,chat,sender,text,reply,state,created' + timing + ' FROM turns WHERE account=? AND chat=?'
             params = (account, chat)
             if before:
                 sql += " AND id<? AND state='completed'"
@@ -391,24 +406,7 @@ class Store:
             items = [dict(row) for row in reversed(rows)]
             if before is not None or chat == PREVIEW:
                 return items
-            receipts, file_errors = {}, set()
-            if items:
-                ids = [item['id'] for item in items]
-                marks = ','.join('?' for _ in ids)
-                for turn, state, purpose in self.db.execute(
-                        f"SELECT turn,state,purpose FROM deliveries WHERE turn IN ({marks}) AND purpose IN ('reply','voice','file')", ids):
-                    receipts.setdefault(turn, set()).add(state)
-                    if purpose == 'file' and state in ('failed', 'uncertain'):
-                        file_errors.add(turn)
-            for item in items:
-                states = receipts.get(item['id'], ())
-                if item['id'] in file_errors and item['state'] in ('failed', 'running'):
-                    item['reply_kind'] = 'file_feedback'
-                for key, label in [('uncertain', '发送结果待核对'), ('failed', '发送失败'), ('cancelled', '已取消'),
-                                   ('sending', '正在发送'), ('queued', '已生成 · 待发送'), ('sent', '微信已确认')]:
-                    if key in states:
-                        item['receipt'] = '  ·  ' + label
-                        break
+            self._annotate(items, account)
             ambient = self.db.execute(
                 "SELECT chat,sender,text,created,'recorded' AS state FROM ambient a WHERE account=? AND chat=? "
                 "AND created>=? AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.account=a.account AND t.chat=a.chat "
@@ -416,6 +414,53 @@ class Store:
                 (account, chat, int(time.time()) - 30 * 86400, limit)).fetchall()
             items.extend(dict(row) for row in reversed(ambient))
             return sorted(items, key=lambda r: r['created'])[-limit:]
+
+    def tasks(self, account):
+        # Exclude message content, file paths and approval prompts from the overview.
+        with self.lock:
+            rows = self.db.execute(
+                'SELECT id,chat,state,created,queued_at,started_at,finished_at FROM turns '
+                'WHERE account=? AND chat<>? ORDER BY id DESC LIMIT 40', (account, PREVIEW)).fetchall()
+            items = [dict(row) for row in rows]
+            self._annotate(items, account)
+            for item in items:
+                item.pop('retry_id', None)
+                if item['chat'] != 'filehelper':
+                    item.pop('task_detail', None)
+            return items
+
+    def _annotate(self, items, account):
+        jobs = {}
+        if items:
+            ids = [item['id'] for item in items]
+            marks = ','.join('?' for _ in ids)
+            for job in self.db.execute(
+                    "SELECT id,turn,chat,state,purpose,capability,reason,trace,enqueued_at,finished_at FROM deliveries "
+                    f"WHERE turn IN ({marks}) AND account=? ORDER BY id", (*ids, account)):
+                if job['purpose'] in delivery.KINDS:
+                    jobs.setdefault((job['turn'], job['chat']), []).append(job)
+        for item in items:
+            actions = jobs.get((item['id'], item['chat']), ())
+            delivery.describe_turn(item, actions)
+            if item is not items[-1]:
+                item.pop('retry_id', None)
+            states = {job['state'] for job in actions if job['purpose'] in ('reply','voice','file')}
+            item['task_status'] = item['state']
+            if item['state'] in ('failed', 'running') and any(
+                    job['purpose'] == 'file' and job['state'] in ('failed', 'uncertain') for job in actions):
+                item['reply_kind'] = 'file_feedback'
+            for key, label in [('uncertain', '发送结果待核对'), ('failed', '发送失败'), ('cancelled', '已取消'),
+                               ('sending', '正在发送'), ('queued', '已生成 · 待发送'), ('sent', '微信已确认')]:
+                if key in states:
+                    item['receipt'] = '  ·  ' + (item.get('progress', label) if key == 'sending' else label)
+                    item['task_status'] = key
+                    break
+            if item['state'] in ('running','failed') and item['task_status'] == 'sent':
+                item['task_status'] = item['state']
+            if item['task_status'] == 'failed':
+                item['delivery_failed'] = 'failed' in states
+            if item['task_status'] == 'queued' and states:
+                item['task_status'] = 'waiting'
 
     def count_before(self, row):
         with self.lock:
@@ -477,7 +522,8 @@ class Store:
             self.db.execute('DELETE FROM ambient WHERE account=? AND chat=?', (account, chat))
             self.db.execute('DELETE FROM turns WHERE account=? AND chat=?', (account, chat))
             self.db.execute('DELETE FROM bindings WHERE account=? AND chat=?', (account, chat))
-            self.db.execute("UPDATE deliveries SET state='cancelled', body='' WHERE account=? AND chat=? AND state='queued'", (account, chat))
+            self.db.execute("UPDATE deliveries SET state='cancelled', body='' WHERE account=? AND chat=? "
+                            "AND state IN ('queued','sending','failed','cancelled')", (account, chat))
 
     def reset_session(self, account, chat, engine):
         with self.lock, self.db:
@@ -491,9 +537,19 @@ class Store:
         with self.lock, self.db:
             return self._enqueue(turn, account, chat, body, purpose, capability)
 
+    def filehelper_check(self, account, body):
+        # A local diagnostic only. No inbound message, agent invocation or permanent route.
+        now = time.time()
+        with self.lock, self.db:
+            turn = self.db.execute(
+                "INSERT INTO turns(account,chat,source,sender,text,reply,state,created,queued_at,started_at,finished_at) "
+                "VALUES(?,'filehelper',?,'Webrige 自检','测试微信发送',?,'completed',?,?,?,?)",
+                (account, 'selftest-' + secrets.token_hex(12), body, int(now), now, now, now)).lastrowid
+            return self._enqueue(turn, account, 'filehelper', body, 'reply', 'filehelper_check')
+
     def _enqueue(self, turn, account, chat, body, purpose, capability):
-        return self.db.execute("INSERT INTO deliveries(turn,account,chat,body,state,purpose,capability) "
-                               "VALUES(?,?,?,?,'queued',?,?)", (turn, account, chat, body, purpose, capability)).lastrowid
+        return self.db.execute("INSERT INTO deliveries(turn,account,chat,body,state,purpose,capability,enqueued_at) "
+                               "VALUES(?,?,?,?,'queued',?,?,?)", (turn, account, chat, body, purpose, capability, time.time())).lastrowid
 
     def cancel_approval(self, identifier):
         with self.lock, self.db:
@@ -525,49 +581,107 @@ class Store:
             return self.db.execute('INSERT OR IGNORE INTO seen VALUES(?,?,?,?)',
                                    (account, chat, source, int(time.time()))).rowcount == 1
 
-    def recover_sending(self):
-        self.db.execute("UPDATE deliveries SET state='cancelled', body='' "
+    def recover_sending(self, reason='bridge_stopped'):
+        self.db.execute("UPDATE deliveries SET state='cancelled', body='', reason='earlier_reply', finished_at=? "
                         "WHERE state='queued' AND purpose IN ('reply','sticker') AND EXISTS "
                         "(SELECT 1 FROM deliveries AS earlier WHERE earlier.turn=deliveries.turn "
-                        "AND earlier.id<deliveries.id AND earlier.state='sending' AND earlier.purpose='reply')")
-        self.db.execute("UPDATE deliveries SET state='uncertain', body='' WHERE state='sending'")
+                        "AND earlier.id<deliveries.id AND earlier.state='sending' AND earlier.purpose='reply')", (time.time(),))
+        self.db.execute("UPDATE deliveries SET state='uncertain', body='', reason=?, finished_at=? WHERE state='sending'",
+                        (reason, time.time()))
+        self.lease = 0
 
-    def take_delivery(self, account, authorized):
+    def release_delivery(self, stopped=False):
+        with self.lock, self.db:
+            if time.monotonic() >= self.retry_cleanup_at:
+                self.retry_cleanup_at = time.monotonic() + 60
+                self.db.execute("UPDATE deliveries SET body='' WHERE body<>'' AND state IN ('failed','cancelled') "
+                                "AND enqueued_at<?", (time.time() - delivery.RETRY_SECONDS,))
+            if not self.lease or (not stopped and time.monotonic() < self.lease):
+                return ''
+            row = self.db.execute("SELECT chat FROM deliveries WHERE state='sending'").fetchone()
+            self.recover_sending('bridge_stopped' if stopped else 'deadline')
+            return row['chat'] if row else ''
+
+    def progress(self, account, identifier, phase):
+        if not isinstance(phase, str) or phase not in delivery.PHASES:
+            return ''
+        with self.lock, self.db:
+            job = self.sending_delivery(account, identifier)
+            if not job:
+                return ''
+            trace = delivery.trace_add(job['trace'], phase)
+            if trace == job['trace']:
+                return ''
+            self.db.execute("UPDATE deliveries SET trace=? WHERE id=?", (trace, identifier))
+            return job['chat']
+
+    def retry_reply(self, account, chat, identifier, authorized):
+        """Reissue just the untouched text suffix, with fresh IDs to reject late receipts."""
+        with self.lock, self.db:
+            rows = self.db.execute(
+                "SELECT d.*,t.details FROM deliveries d JOIN turns t ON d.turn=t.id "
+                "WHERE d.account=? AND d.chat=? AND t.account=d.account AND t.chat=d.chat AND t.state='completed' "
+                "AND d.turn=(SELECT MAX(id) FROM turns WHERE account=? AND chat=?) AND d.id>=? "
+                "AND d.purpose='reply' ORDER BY d.id", (account, chat, account, chat, identifier)).fetchall()
+            if (not rows or str(rows[0]['id']) != identifier or not delivery.can_retry(rows[0])
+                    or any(not row['body'] or not authorized(row) for row in rows)
+                    or any(row['state'] != 'cancelled' or row['reason'] != 'earlier_reply' for row in rows[1:])):
+                return False
+            for row in rows:
+                self.db.execute("UPDATE deliveries SET state='retried', body='' WHERE id=?", (row['id'],))
+                self._enqueue(row['turn'], account, chat, row['body'], 'reply', row['capability'])
+            return True
+
+    def take_delivery(self, account, authorized, cancelled=None):
         with self.lock, self.db:
             if self.db.execute("SELECT 1 FROM deliveries WHERE state='sending'").fetchone():
                 if time.monotonic() < self.lease:
                     return None
-                self.recover_sending()
+                self.recover_sending('deadline')
             rows = self.db.execute(
                 "SELECT d.*, t.details FROM deliveries d LEFT JOIN turns t ON t.id=d.turn "
                 "WHERE d.account=? AND d.state='queued' ORDER BY d.id", (account,)).fetchall()
             for row in rows:
                 if not authorized(row):
-                    self.db.execute("UPDATE deliveries SET state='cancelled', body='' WHERE id=?", (row['id'],))
+                    self.db.execute("UPDATE deliveries SET state='cancelled', body='',reason='policy_changed',finished_at=? WHERE id=?",
+                                    (time.time(), row['id']))
+                    if cancelled is not None:
+                        cancelled.add(row['chat'])
                     continue
-                self.db.execute("UPDATE deliveries SET state='sending' WHERE id=?", (row['id'],))
-                self.lease = time.monotonic() + 180
+                self.db.execute("UPDATE deliveries SET state='sending',trace=? WHERE id=?",
+                                (delivery.trace_add('[]', 'window'), row['id']))
+                self.lease = time.monotonic() + {'reply': 75, 'file': 95}.get(row['purpose'], 180)
                 return {'id': str(row['id']), 'wxid': row['chat'], 'text': row['body'], 'delivery': row['purpose'],
                         'chatType': 'group' if row['chat'].endswith('@chatroom') else 'private'}
             return None
 
     def sending_delivery(self, account, identifier):
         with self.lock:
+            if time.monotonic() >= self.lease:
+                return None
             return self.db.execute(
                 "SELECT d.*, t.details FROM deliveries d LEFT JOIN turns t ON t.id=d.turn "
                 "WHERE d.id=? AND d.account=? AND d.state='sending'", (identifier, account)).fetchone()
 
     def ack(self, account, identifier, status, reason=''):
         with self.lock, self.db:
-            row = self.db.execute('SELECT state,chat,turn,purpose,capability FROM deliveries WHERE account=? AND id=?',
+            row = self.db.execute('SELECT * FROM deliveries WHERE account=? AND id=?',
                                   (account, identifier)).fetchone()
             if not row or row['state'] == 'queued':
                 return False
             if row['state'] == 'sending':
-                self.db.execute("UPDATE deliveries SET state=?, body='' WHERE id=?", (status, identifier))
+                reason = reason if status != 'sent' and isinstance(reason, str) and reason in delivery.NOTES else ''
+                if status == 'failed' and any(p in ('input','receipt') for p, _ in json.loads(row['trace'])):
+                    status, reason = 'uncertain', 'receipt_unavailable'
+                keep = delivery.can_retry(dict(row, state=status, reason=reason))
+                self.lease = 0
+                self.db.execute("UPDATE deliveries SET state=?,reason=?,finished_at=?,body=CASE WHEN ? THEN body ELSE '' END WHERE id=?",
+                                (status, reason, time.time(), keep, identifier))
                 if status in ('failed', 'uncertain') and row['purpose'] == 'reply':
-                    self.db.execute("UPDATE deliveries SET state='cancelled', body='' WHERE turn=? AND id>? "
-                                    "AND state='queued' AND purpose IN ('reply','sticker')", (row['turn'], identifier))
+                    self.db.execute("UPDATE deliveries SET state='cancelled',reason='earlier_reply',finished_at=?, "
+                                    "body=CASE WHEN ? AND purpose='reply' THEN body ELSE '' END WHERE turn=? AND id>? "
+                                    "AND state='queued' AND purpose IN ('reply','sticker')",
+                                    (time.time(), keep, row['turn'], identifier))
                 if status in ('failed', 'uncertain') and row['purpose'] == 'file':
                     notice = ATTACHMENT_STATUS['window_not_ready' if reason == 'window_not_ready'
                                                and status == 'failed' else status]
@@ -608,6 +722,7 @@ class ConversationService:
         self.account = ''
         self.ready = False
         self.bridge_binding = ('', '')
+        self.probe = None
         self.bridge_health = {}
         self.last_heartbeat = None
         self.harness = None
@@ -634,6 +749,10 @@ class ConversationService:
 
     def bind_bridge(self, directory='', token=''):
         self.ready = False
+        self.probe = None
+        interrupted = self.store.release_delivery(stopped=True)
+        if interrupted:
+            self.publish(interrupted)
         self.bridge_binding = (directory, token)
         self.account = account_wxid(directory)
         self.bridge_health = {}
@@ -694,6 +813,10 @@ class ConversationService:
         if not self.ready or item['account'] != self.account or not self.accepts_bridge(settings):
             return False
         chat, purpose, capability = item['chat'], item['purpose'], item['capability']
+        if capability == 'filehelper_check':
+            probe = self.probe
+            return bool(probe and chat == 'filehelper' and purpose == 'reply' and item['id'] == probe[0]
+                        and item['body'] == probe[1] and time.monotonic() < probe[2])
         if purpose == 'approval':
             return chat == self.approval_contact(settings)
         rule = self.active(settings).get(chat)
@@ -1176,6 +1299,8 @@ class ConversationService:
         account = 'local' if chat == PREVIEW else account_wxid(account_directory(settings_at(self.settings_path)))
         if account:
             self.emit('history', account=account, chat=chat, items=self.store.history(account, chat))
+            if chat != PREVIEW:
+                self.emit('tasks', account=account, items=self.store.tasks(account))
 
     def permission(self, params):
         options = params.get('options') or []
@@ -1261,8 +1386,35 @@ class ConversationService:
     def desktop(self, command):
         kind = command.get('type')
         chat = clean(command.get('chat'), 180)
-        if kind == 'history' and chat:
+        if kind == 'filehelper_check':
+            settings = settings_at(self.settings_path)
+            with self.store.lock:
+                if not (self.ready and self.accepts_bridge(settings) and command.get('account') == self.account):
+                    self.emit('retry_status', account=self.account, chat='filehelper', message='请先启动所选微信账号的桥接。')
+                    return
+                if self.probe and self.store.delivery_status(self.probe[0]) in ('queued', 'sending'):
+                    return
+                body = 'Webrige 发送测试 ' + time.strftime('%H%M%S') + '-' + secrets.token_hex(3)
+                self.probe = (self.store.filehelper_check(self.account, body), body, time.monotonic() + 90)
+            self.publish('filehelper')
+        elif kind == 'tasks':
+            account = account_wxid(account_directory(settings_at(self.settings_path)))
+            self.emit('tasks', account=account, items=self.store.tasks(account) if account else [])
+        elif kind == 'history' and chat:
             self.publish(chat)
+        elif kind == 'retry_reply' and chat and chat != PREVIEW:
+            settings = settings_at(self.settings_path)
+            account = account_wxid(account_directory(settings))
+            identifier = command.get('id')
+            with self.turn_lock:
+                queued = (account and account == self.account == command.get('account')
+                          and isinstance(identifier, str) and identifier.isascii() and identifier.isdigit()
+                          and len(identifier) < 17 and self.store.retry_reply(
+                              account, chat, identifier, lambda row: self.delivery_authorized(settings, row)))
+            self.publish(chat)
+            self.emit('retry_status', account=account, chat=chat, message=(
+                '已重新排队，只发送本轮尚未提交的文字。' if queued else
+                '未重试。请检查桥接和会话权限，仅可在十分钟内重试当前聊天最后一轮明确未提交的文字。'))
         elif kind == 'forget' and chat:
             account = 'local' if chat == PREVIEW else account_wxid(account_directory(settings_at(self.settings_path)))
             if account:
@@ -1324,6 +1476,8 @@ class ConversationService:
     def work(self):
         while not self.stop.is_set():
             self.wake.clear()
+            if expired := self.store.release_delivery():
+                self.publish(expired)
             with self.turn_lock:
                 row = self.store.next(self.account if self.ready else '')
                 control = TurnControl(row['id'], self.turn_lock, (row['account'], row['chat'])) if row else None
@@ -1670,13 +1824,32 @@ class ConversationService:
             settings = settings_at(self.settings_path)
             allow = bool(self.ready and chat and self.accepts_bridge(settings) and
                          (chat in self.active(settings) or chat == self.approval_contact(settings)))
+            probe = self.probe
+            if not allow and chat == 'filehelper' and probe:
+                item = self.store.sending_delivery(self.account, probe[0])
+                allow = bool(item and self.delivery_authorized(settings, item))
             return 200, {'ok': True, 'allowed': allow, 'reason': '' if allow else 'not_whitelisted'}
         if method == 'GET' and path == '/api/reminders/due':
             settings = settings_at(self.settings_path)
-            item = (self.store.take_delivery(self.account, lambda row: self.delivery_authorized(settings, row))
+            if expired := self.store.release_delivery():
+                self.publish(expired)
+            changed_chats = set()
+            item = (self.store.take_delivery(self.account, lambda row: self.delivery_authorized(settings, row), changed_chats)
                     if self.ready and self.accepts_bridge(settings) else None)
+            if item:
+                changed_chats.add(item['wxid'])
+            for changed in changed_chats:
+                self.publish(changed)
             # 回复投递：让桥接尽快回来取（之前 1 秒一取，多气泡回复每句都要多等 1 秒）。
             return 200, {'ok': True, 'items': [item] if item else [], 'nextDueAt': int(time.time() * 1000) + 250}
+        if method == 'POST' and path == '/api/reminders/progress':
+            identifier = data.get('id')
+            if self.ready and self.accepts_bridge(settings_at(self.settings_path)) and isinstance(identifier, str):
+                chat = self.store.progress(self.account, identifier, data.get('phase'))
+                if chat:
+                    self.publish(chat)
+                return 200, {'ok': True}
+            return 200, {'ok': False}
         if method == 'POST' and path == '/api/reminders/permission':
             settings = settings_at(self.settings_path)
             identifier = data.get('id', '')
@@ -1693,31 +1866,8 @@ class ConversationService:
                 if chat is not False:
                     if chat:
                         self.publish(chat)
-                        notes = {'sent': '微信已确认发出回复。', 'uncertain': '微信发送状态不确定，请核对原会话。', 'failed': '回传微信失败，请检查窗口状态。'}
-                        failures = {
-                            'wechat_obscured': '微信账号已核验，但会话标题或输入框被遮挡，未执行发送。请让微信主窗口完整显示在前台。',
-                            'wechat_draft_present': '微信目标会话中已有草稿，已保留原文，本条未发出。请先处理草稿，再发起新请求。',
-                            'wechat_editor_unverified': '无法确认微信输入框为空，已停止粘贴。请检查目标会话里是否有未发送的文字、引用或附件。',
-                            'file_policy_changed': '发送文件前会话权限或任务状态已改变，已取消。',
-                            'wechat_pointer_failed': '微信窗口和账号已核验，但未能完成前台点击。请检查微信和 Webrige 是否均以普通权限运行，发送时暂时不要移动鼠标。',
-                            'file_composer_unavailable': '已核验微信账号，但未能确认目标会话或空输入框，文件未粘贴。',
-                            'window_not_ready': '回传文件失败，已绑定的微信窗口没有切到前台。',
-                            'uia_foreground_unavailable': '回复已生成，但绑定的微信窗口未进入前台，本次未发送。',
-                            'uia_unavailable': '回复已生成，但读不到绑定微信窗口的发送控件，本次未发送。请查看「诊断 → UIA 自检」。',
-                            'uia_clipboard_unavailable': '回复已生成，但 Windows 剪贴板未能写入正文，本次未粘贴。',
-                            'uia_editor_focus_unavailable': '已找到目标会话，但微信输入框没有取得键盘焦点，本次未粘贴。',
-                            'uia_editor_changed': '发送准备期间微信窗口、输入框或剪贴板状态发生变化，本次未粘贴。',
-                            'uia_gate_changed': '发送前核对发现账号、目标或权限变化，本次未发送。',
-                            'uia_foreground_lost': '需要前台的发送阶段微信没有保持前台，本次未发送。',
-                            'uia_tree_not_ready': '微信聊天控件尚未就绪。请在所选微信账号打开一个聊天，再点「UIA 自检」。',
-                            'keyboard_gate_changed': '键盘兜底发送前的核对没有通过，本次未发送。',
-                            'ocr_gate_changed': '兜底发送前的核对没有通过，本次未发送。',
-                        }
-                        note = failures.get(reason, notes[status]) if status == 'failed' and isinstance(reason, str) else notes[status]
-                        if status == 'uncertain' and reason == 'file_paste_empty':
-                            note = '粘贴文件后微信输入框仍为空，未按发送。请核对会话并检查微信和 Webrige 的运行权限。'
-                        elif status == 'uncertain' and reason == 'file_paste_unverified':
-                            note = '粘贴后无法核对微信会话或附件，未确认发送。请检查输入框和发出记录，不会自动重发。'
+                        actual = self.store.delivery_status(identifier)
+                        note = delivery.note(actual, reason if isinstance(reason, str) else '')
                         self.emit('log', message=note)
                     return 200, {'ok': True}
         return 404, {'ok': False}

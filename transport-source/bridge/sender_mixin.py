@@ -236,6 +236,13 @@ class SenderMixin:
                     if refresh or fresh is not None or getattr(G, 'WEBRIGE_NATIVE_UIA', False):
                         u = fresh
                     self.UIA_CACHE['u'] = u
+                    if (u is None and refresh and attempt == 1 and getattr(G, 'WEBRIGE_NATIVE_UIA', False)
+                            and getattr(self.gui, 'last_uia_state', '') == 'shell'):
+                        expected = self.ACCOUNT.get('hwnd')
+                        self.gui.wake_chat_controls(
+                            lambda: operation.can_continue() and self.ACCOUNT.get('hwnd') == expected
+                            and self.account_send_allowed('文字唤醒') and self.wechat_window_alive()
+                            and self.send_policy_allows(username, who))
                 if u is not None:
                     break
                 if attempt + 1 < attempts and operation.can_continue():
@@ -248,7 +255,8 @@ class SenderMixin:
         except Exception:
             u = None if refresh or getattr(G, 'WEBRIGE_NATIVE_UIA', False) else self.UIA_CACHE['u']
         if u is None:
-            operation.record('not_sent', 'uia_unavailable')
+            shell = getattr(self.gui, 'last_uia_state', '') == 'shell'
+            operation.record('not_sent', 'uia_tree_not_ready' if shell else 'uia_unavailable')
             return False
         if G.BACKGROUND_SEND and not getattr(G, 'WEBRIGE_NATIVE_UIA', False):
             self.install_quiet_uia(u)
@@ -261,6 +269,8 @@ class SenderMixin:
                     operation.record('cancelled', 'uia_foreground_lost')
                     return False
                 u = native_send_driver(u)
+                if hasattr(self, 'delivery_progress'):
+                    self.delivery_progress('target')
             cur = None
             try:
                 cur = u.current_chat()
@@ -276,6 +286,7 @@ class SenderMixin:
                     except Exception:
                         pass
                     if not operation.reserve('uia_reopen') or not u.open_chat(keys):
+                        operation.record('not_sent', 'uia_target_unverified')
                         return False
                 if username:
                     try:
@@ -298,6 +309,8 @@ class SenderMixin:
                     operation.record('cancelled', 'uia_foreground_lost')
                     return False
             if native:
+                if hasattr(self, 'delivery_progress'):
+                    self.delivery_progress('editor')
                 handled = self.send_verified_uia_text(u, text, who, username, keys, operation)
             else:
                 handled = operation.opaque('uia_send_text', lambda: u.send_text(text))
@@ -306,7 +319,10 @@ class SenderMixin:
             G.log('UIA 发送阶段=%s 原因=%s' % (operation.result.status, operation.result.reason))
             return handled
         except (G.ChatIdentityError, G.DraftDirtyError) as exc:
-            operation.record('identity_mismatch' if isinstance(exc, G.ChatIdentityError) else 'draft_dirty', type(exc).__name__)
+            if isinstance(exc, G.ChatIdentityError):
+                operation.record('identity_mismatch', 'uia_target_unverified')
+            else:
+                operation.record('draft_dirty', 'wechat_draft_present')
             raise
         except Exception as e:
             operation.record('not_sent', 'uia_preparation:' + type(e).__name__)
@@ -387,7 +403,9 @@ class SenderMixin:
                     return False
 
                 def paste(control, body, clear=True):
-                    if (control is not editor or not clipboard_current() or not window_current()
+                    if hasattr(self, 'delivery_progress'):
+                        self.delivery_progress('input')
+                    if (control is not editor or not clipboard_current() or not target_current()
                             or not in_editor(auto.GetFocusedControl()) or not is_blank(editor_value(control))):
                         raise RuntimeError('composer_changed')
                     auto.SendKeys('{Ctrl}v', waitTime=0.05)
@@ -425,8 +443,14 @@ class SenderMixin:
                 G.log('UIA 重新热激活跳过（微信主窗当前不存在）')
                 return False
             with self.gui_lock:
+                self.UIA_CACHE['u'] = None
                 u = self.gui._get_uia(refresh=True)
-            self.UIA_CACHE['u'] = u
+                if u is not None and getattr(G, 'WEBRIGE_NATIVE_UIA', False):
+                    bound = int(self.ACCOUNT.get('hwnd') or 0)
+                    if (not bound or int(getattr(getattr(u, '_win', None), 'NativeWindowHandle', 0) or 0) != bound
+                            or not self.wechat_window_alive()):
+                        u = None
+                self.UIA_CACHE['u'] = u
             if u is not None:
                 G.log('UIA 已重新热激活%s' % ('（' + reason + '）' if reason else ''))
                 return True

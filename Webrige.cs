@@ -86,6 +86,7 @@ internal sealed partial class WorkspaceWindow : Window
     {
         {"home", new[]{"工作台", "\uE80F"}}, {"persona", new[]{"人设", "\uE77B"}},
         {"wechat", new[]{"微信桥接", "\uE8BD"}}, {"history", new[]{"聊天记录", "\uE81C"}},
+        {"tasks", new[]{"发送任务", "\uE9D5"}},
         {"engine", new[]{"模型与推理", "\uE7F4"}}, {"voice", new[]{"语音", "\uE720"}},
         {"stickers", new[]{"表情包", "\uE76E"}}, {"diagnostics", new[]{"诊断", "\uE9D9"}}
     };
@@ -106,6 +107,10 @@ internal sealed partial class WorkspaceWindow : Window
     private string bridgeState = "stopped";
     private string engineStatus = "待启动";
     private string historyChat = "";
+    private List<Dictionary<string, object>> recentTasks = new List<Dictionary<string, object>>();
+    private TextBlock taskSummary;
+    private StackPanel taskRows;
+    private bool onlyIssues;
     private TextBlock sessionNotice;
     private TextBlock bridgeValue, engineValue, accountStatus, uiaStatus;
     private ScrollViewer conversationScroll;
@@ -397,7 +402,7 @@ internal sealed partial class WorkspaceWindow : Window
         DockPanel.SetDock(footer, Dock.Bottom);
         sidebar.Children.Add(footer);
         var entries = new StackPanel();
-        foreach (var name in new[] { "home", "wechat", "history", "persona", "engine", "voice", "stickers", "diagnostics" })
+        foreach (var name in new[] { "home", "wechat", "tasks", "history", "persona", "engine", "voice", "stickers", "diagnostics" })
         {
             string key = name;
             var icon = new TextBlock { Text = pages[key][1], FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 15,
@@ -455,6 +460,8 @@ internal sealed partial class WorkspaceWindow : Window
         approvalPicker = null;
         approvalSearch = null;
         conversationPanel = null;
+        taskSummary = null;
+        taskRows = null;
         bridgeValue = engineValue = null;
         if (diagnosticTimer != null) { diagnosticTimer.Stop(); diagnosticTimer = null; }
         bridgeStart = bridgeStop = bridgeRestart = null;
@@ -467,6 +474,7 @@ internal sealed partial class WorkspaceWindow : Window
         {
             case "persona": body = PersonaPage(); break;
             case "wechat": body = WeChatPage(); break;
+            case "tasks": body = TasksPage(); break;
             case "history": body = HistoryPage(); break;
             case "engine": body = EnginePage(); break;
             case "voice": body = VoicePage(); break;
@@ -572,6 +580,16 @@ internal sealed partial class WorkspaceWindow : Window
         row.Children.Add(left);
         row.Children.Add(right);
         wrap.Children.Add(row);
+        taskSummary = Label("", 12, true, "#52686B");
+        taskSummary.VerticalAlignment = VerticalAlignment.Center;
+        var strip = new DockPanel { LastChildFill = true, Margin = new Thickness(3, 0, 0, 12) };
+        var openTasks = Action("查看发送任务", delegate { onlyIssues = false; Navigate("tasks"); });
+        DockPanel.SetDock(openTasks, Dock.Right);
+        strip.Children.Add(openTasks);
+        strip.Children.Add(taskSummary);
+        wrap.Children.Add(strip);
+        RenderTasks();
+        Send(Record("type", "tasks"), false);
         var draft = Editor("", false);
         previewDraft = draft;
         draft.ToolTip = "输入一句话，试聊内容只显示在这里";
@@ -584,7 +602,7 @@ internal sealed partial class WorkspaceWindow : Window
         composer.Children.Add(draft);
         draft.KeyDown += delegate(object sender, KeyEventArgs args) { if (args.Key == Key.Enter) { args.Handled = true; send(); } };
         wrap.Children.Add(Card(Column(Label("本机试聊", 16, true), Gap(3), Label("试聊不会发到微信。", 12, false, "#52686B"), Gap(8),
-                                      ConversationArea(178), Gap(10), composer)));
+                                      ConversationArea(132), Gap(10), composer)));
         RenderHistory(PreviewId);
         Send(Record("type", "history", "chat", PreviewId), false);
         return wrap;
@@ -967,6 +985,7 @@ internal sealed partial class WorkspaceWindow : Window
         bool launched = bridgeState != "stopped";
         contacts.Clear();
         histories.Clear();
+        recentTasks.Clear();
         historyChat = PreviewId;
         liveAccountName = "";
         windowVerified = uiaReady = false;
@@ -1274,9 +1293,30 @@ internal sealed partial class WorkspaceWindow : Window
             if (reply.Length != 0)
                 conversationPanel.Children.Add(Bubble(ReplyAuthor(row), reply, preview ? "#F2F5F7" : "#E4F2EC", !preview));
             else if (Text(row, "state") == "queued" || Text(row, "state") == "running")
-                conversationPanel.Children.Add(Label(Text(row, "state") == "queued" ? "已接收 · 等待处理" : "引擎正在生成…", 12, false, "#52686B"));
+                conversationPanel.Children.Add(Label(TaskTitle(row), 12, false, "#52686B"));
             else if (Text(row, "state") == "interrupted" || Text(row, "state") == "cancelled")
                 conversationPanel.Children.Add(Label("处理已中断或取消", 12, false, "#9C4542"));
+            if (!preview && Text(row, "task_detail").Length > 0)
+            {
+                string issue = Text(row, "task_issue");
+                string retry = Text(row, "retry_id");
+                var info = new Expander { Header = Label("处理过程与耗时", 12, false, "#52686B"),
+                    Content = Label(Text(row, "task_detail"), 12, false, "#52686B"),
+                    Margin = new Thickness(5, 2, 10, 9) };
+                if (issue.Length > 0) conversationPanel.Children.Add(Label(issue, 12, false, "#9C4542"));
+                if (retry.Length > 0)
+                {
+                    string owner = SelectedAccountId;
+                    var button = Action("重试未发文字", delegate {
+                        if (owner != SelectedAccountId || chat != historyChat) return;
+                        Send(Record("type", "retry_reply", "id", retry, "chat", chat, "account", owner));
+                    });
+                    button.ToolTip = "只重试未输入的文字。已发出的段落不会再次提交。";
+                    button.HorizontalAlignment = HorizontalAlignment.Left;
+                    conversationPanel.Children.Add(button);
+                }
+                conversationPanel.Children.Add(info);
+            }
         }
         conversationScroll.ScrollToEnd();
     }
@@ -1295,6 +1335,95 @@ internal sealed partial class WorkspaceWindow : Window
                                   HorizontalAlignment = right ? HorizontalAlignment.Right : HorizontalAlignment.Left };
         bubble.Child = Column(Label(author, 11, true, "#52686B"), Label(text));
         return bubble;
+    }
+
+    private static string TaskTitle(Dictionary<string, object> row)
+    {
+        switch (Text(row, "task_status", Text(row, "state")))
+        {
+            case "queued": return "已接收 · 等待处理";
+            case "running": return "正在处理…";
+            case "waiting": return "已生成 · 待发送";
+            case "sending": return Text(row, "progress", "正在发送");
+            case "sent": return "微信已确认";
+            case "uncertain": return "待核对 · 请先查看原聊天";
+            case "failed": return Object.Equals(Value(row, "delivery_failed"), true) ? "发送失败" : "引擎处理失败";
+            case "interrupted": return "处理已中断";
+            case "cancelled": return "已取消";
+            default: return "处理完成";
+        }
+    }
+
+    private static bool NeedsReview(Dictionary<string, object> task)
+    {
+        string state = Text(task, "task_status");
+        return state == "failed" || state == "uncertain" || state == "interrupted" || Text(task, "task_issue").Length > 0;
+    }
+
+    private UIElement TasksPage()
+    {
+        var page = Page("发送任务", "当前账号最近 40 轮处理记录。待核对的消息不会自动重发。");
+        taskSummary = Label("", 14, true);
+        taskRows = new StackPanel();
+        page.Children.Add(Card(Column(taskSummary, Gap(12), Row(
+            Action("全部任务", delegate { onlyIssues = false; RenderTasks(); }),
+            Action("只看异常", delegate { onlyIssues = true; RenderTasks(); }),
+            Action("刷新", delegate { Send(Record("type", "tasks")); }),
+            Action("测试文件传输助手", delegate {
+                if (bridgeState != "running")
+                {
+                    MessageBox.Show(this, "请先在工作台启动微信桥接。", "发送测试");
+                    return;
+                }
+                if (MessageBox.Show(this, "向当前账号的文件传输助手发送一条带随机编号的测试文字？不会调用模型或发送聊天记录。",
+                                    "微信发送测试", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+                onlyIssues = false;
+                Send(Record("type", "filehelper_check", "account", SelectedAccountId));
+            })))));
+        page.Children.Add(taskRows);
+        RenderTasks();
+        Send(Record("type", "tasks"), false);
+        return page;
+    }
+
+    private void RenderTasks()
+    {
+        if (taskSummary == null) return;
+        int sent = recentTasks.Count(t => Text(t, "task_status") == "sent");
+        int active = recentTasks.Count(t => new[] { "queued", "running", "waiting", "sending" }.Contains(Text(t, "task_status")));
+        taskSummary.Text = recentTasks.Count == 0 ? "微信发送  ·  暂无任务" :
+            "最近 " + recentTasks.Count + " 轮     进行中 " + active + "     已确认 " + sent + "     需查看 " + recentTasks.Count(NeedsReview);
+        if (taskRows == null) return;
+        taskRows.Children.Clear();
+        foreach (var task in recentTasks)
+        {
+            bool review = NeedsReview(task);
+            if (onlyIssues && !review) continue;
+            string chat = Text(task, "chat");
+            var route = AccountRoutes().FirstOrDefault(r => Text(r, "id") == chat);
+            string name = chat == "filehelper" ? "文件传输助手" : route == null ? "未接入的会话" : Text(route, "name", "微信会话");
+            long seconds;
+            string stamp = "";
+            if (Int64.TryParse(Convert.ToString(Value(task, "created")), out seconds) && seconds > 0 && seconds < 253402300799)
+                stamp = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(seconds).ToLocalTime().ToString("MM-dd HH:mm:ss");
+            var row = new DockPanel { LastChildFill = true };
+            if (route != null)
+            {
+                var open = Action("查看记录", delegate { historyChat = chat; Navigate("history"); });
+                open.VerticalAlignment = VerticalAlignment.Center;
+                DockPanel.SetDock(open, Dock.Right);
+                row.Children.Add(open);
+            }
+            var info = Column(Label(name + "     " + stamp, 12, false, "#52686B"), Gap(5),
+                              Label(TaskTitle(task), 14, true, review ? "#9C4542" : "#235F55"));
+            if (Text(task, "task_issue").Length > 0) info.Children.Add(Label(Text(task, "task_issue"), 12, false, "#52686B"));
+            if (Text(task, "task_detail").Length > 0) info.Children.Add(new Expander {
+                Header = Label("处理过程与耗时", 12, false, "#52686B"),
+                Content = Label(Text(task, "task_detail"), 12, false, "#52686B") });
+            row.Children.Add(info);
+            taskRows.Children.Add(Card(row));
+        }
+        if (taskRows.Children.Count == 0) taskRows.Children.Add(Card(Label(onlyIssues ? "最近没有待查看的异常。" : "收到微信消息后，处理进度会显示在这里。")));
     }
 
     private UIElement HistoryPage()
@@ -1682,6 +1811,12 @@ internal sealed partial class WorkspaceWindow : Window
                     histories[chat] = Items(Value(item, "items"));
                     if ((currentPage == "home" && chat == PreviewId) || (currentPage == "history" && chat == historyChat)) RenderHistory(chat);
                     break;
+                case "tasks":
+                    if (Text(item, "account") != SelectedAccountId) break;
+                    recentTasks = Items(Value(item, "items"));
+                    RenderTasks();
+                    break;
+                case "retry_status":
                 case "session_reset":
                     string resetNote = Text(item, "message");
                     Log(resetNote);

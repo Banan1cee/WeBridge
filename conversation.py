@@ -241,6 +241,9 @@ class Store:
                 );
                 CREATE INDEX IF NOT EXISTS turns_chat ON turns(account,chat,id);
                 CREATE INDEX IF NOT EXISTS deliveries_turn ON deliveries(turn);
+                CREATE INDEX IF NOT EXISTS turns_waiting ON turns(id) WHERE state='queued';
+                CREATE INDEX IF NOT EXISTS deliveries_waiting ON deliveries(account,id) WHERE state='queued';
+                CREATE INDEX IF NOT EXISTS deliveries_inflight ON deliveries(id) WHERE state='sending';
                 CREATE TABLE IF NOT EXISTS ambient (
                     account TEXT, chat TEXT, source TEXT, sender TEXT, text TEXT, created INTEGER,
                     PRIMARY KEY(account, chat, source)
@@ -336,6 +339,15 @@ class Store:
 
     def finish(self, row, reply, status, voice=False, sticker='', emote='', pat=False, capability='', feedback='', bubbles=3):
         with self.lock, self.db:
+            # The receipt handler already queued the user-facing file failure.
+            # An engine may still return a reply (even a success claim) afterwards.
+            if status in ('completed', 'failed') and row['chat'] != PREVIEW:
+                last_file = self.db.execute(
+                    "SELECT purpose FROM deliveries WHERE turn=? AND purpose IN ('file','file_feedback') "
+                    "ORDER BY id DESC LIMIT 1", (row['id'],)).fetchone()
+                if last_file and last_file['purpose'] == 'file_feedback':
+                    return self.db.execute("UPDATE turns SET state='failed' WHERE id=? AND state='running'",
+                                           (row['id'],)).rowcount == 1
             display = reply + ' ' + emote if emote else reply
             match = self.db.execute("UPDATE turns SET state=?, reply=? WHERE id=? AND state='running'", (status, display, row['id']))
             if match.rowcount != 1:
@@ -343,10 +355,7 @@ class Store:
             if row['chat'] == PREVIEW:
                 return True
             if status == 'failed' and feedback:
-                file_notice = self.db.execute("SELECT 1 FROM deliveries WHERE turn=? AND purpose='file_feedback'",
-                                              (row['id'],)).fetchone()
-                if not file_notice:
-                    self._enqueue(row['id'], row['account'], row['chat'], feedback, 'engine_feedback', capability)
+                self._enqueue(row['id'], row['account'], row['chat'], feedback, 'engine_feedback', capability)
             if status == 'completed':
                 if pat:
                     self._enqueue(row['id'], row['account'], row['chat'], '拍一拍', 'pat', capability)
@@ -382,9 +391,19 @@ class Store:
             items = [dict(row) for row in reversed(rows)]
             if before is not None or chat == PREVIEW:
                 return items
+            receipts, file_errors = {}, set()
+            if items:
+                ids = [item['id'] for item in items]
+                marks = ','.join('?' for _ in ids)
+                for turn, state, purpose in self.db.execute(
+                        f"SELECT turn,state,purpose FROM deliveries WHERE turn IN ({marks}) AND purpose IN ('reply','voice','file')", ids):
+                    receipts.setdefault(turn, set()).add(state)
+                    if purpose == 'file' and state in ('failed', 'uncertain'):
+                        file_errors.add(turn)
             for item in items:
-                states = {d[0] for d in self.db.execute(
-                    "SELECT state FROM deliveries WHERE turn=? AND purpose IN ('reply','voice','file')", (item['id'],))}
+                states = receipts.get(item['id'], ())
+                if item['id'] in file_errors and item['state'] in ('failed', 'running'):
+                    item['reply_kind'] = 'file_feedback'
                 for key, label in [('uncertain', '发送结果待核对'), ('failed', '发送失败'), ('cancelled', '已取消'),
                                    ('sending', '正在发送'), ('queued', '已生成 · 待发送'), ('sent', '微信已确认')]:
                     if key in states:
@@ -427,9 +446,11 @@ class Store:
                 candidates.append(found['attachment'])
             elif found.get('attachment_kind') in ('file', 'image'):
                 break  # Don't silently answer about an older attachment after a failed download.
-        for attachment in candidates:
-            if attachment['name'].lower() in row['text'].lower():
-                return attachment
+        text = row['text'].casefold()
+        named = [item for item in candidates if item['name'].casefold() in text]
+        if named:
+            # 客户报告.pdf must outrank a newer, unrelated 报告.pdf.
+            return max(named, key=lambda item: len(item['name']))
         if candidates and FORMAT.search(row['text']) and reference_only(row['text']):
             return candidates[0]
         requested_types = re.findall(r'(?<![a-z])(pdf|pptx?|doc[xs]?|word|xlsx?)(?![a-z])', row['text'], flags=re.I)
@@ -493,6 +514,12 @@ class Store:
             row = self.db.execute('SELECT state FROM deliveries WHERE id=?', (identifier,)).fetchone()
             return row['state'] if row else 'cancelled'
 
+    def reply_sent(self, turn):
+        with self.lock:
+            return self.db.execute(
+                "SELECT 1 FROM deliveries WHERE turn=? AND purpose='reply' AND state='sent'", (turn,)
+            ).fetchone() is not None
+
     def mark_decision(self, account, chat, source):
         with self.lock, self.db:
             return self.db.execute('INSERT OR IGNORE INTO seen VALUES(?,?,?,?)',
@@ -544,7 +571,10 @@ class Store:
                 if status in ('failed', 'uncertain') and row['purpose'] == 'file':
                     notice = ATTACHMENT_STATUS['window_not_ready' if reason == 'window_not_ready'
                                                and status == 'failed' else status]
-                    self._enqueue(row['turn'], account, row['chat'], notice, 'file_feedback', row['capability'])
+                    active = self.db.execute("UPDATE turns SET reply=? WHERE id=? AND state='running'",
+                                             (notice, row['turn']))
+                    if active.rowcount:
+                        self._enqueue(row['turn'], account, row['chat'], notice, 'file_feedback', row['capability'])
                 return row['chat']
             return ''
 
@@ -863,10 +893,14 @@ class ConversationService:
         workspace = Path(self.harness.workspace(settings))
         self.file_request = request = FileRequest(send=send)
         if owner:
-            key = (row['account'], row['chat'], json.loads(row['details']).get('sender'), settings.get('engine'), workspace)
-            self.file_request = request = self.file_memory.plan(key, workspace, text, json.loads(row['details']).get('attachment_kind'))
+            details = json.loads(row['details'])
+            key = (row['account'], row['chat'], details.get('sender'), settings.get('engine'), workspace)
+            memory = self.file_memory
+            if memory.pending and not self.store.reply_sent(memory.choice_turn):
+                memory.pending = None
+            self.file_request = request = memory.plan(key, workspace, text, details.get('attachment_kind'))
             if request.question:
-                self.file_memory.pending = (time.monotonic() + 180, request.choices)
+                memory.choice_turn = row['id']
                 return None, []
             if request.source:
                 attachment = None
@@ -895,6 +929,8 @@ class ConversationService:
                 request.direct = True
             elif identified and request.send and not EDIT.search(text) and (item.suffix.lower() == '.pdf' or settings.get('engine') in APPS):
                 request.direct = True
+        if inputs:
+            request.input_copy = Path(inputs[0]['path'])
         output = destination / 'out'
         if settings.get('permission') != 'read-only' or 'attachments' in features(settings.get('capability')):
             make_directory(output)
@@ -1095,19 +1131,18 @@ class ConversationService:
                     return failure('会话接入状态或权限已变更，本轮发送已取消。')
                 self.handled_actions.add(key)
                 ident = self.store.send_action(row['id'], row['account'], row['chat'], body, purpose, capability)
+                memory, request = self.file_memory, self.file_request
             self.emit('log', stage=purpose, status='queued', turn=row['id'])
         deadline = time.monotonic() + 105
         while not self.stop.wait(0.25) and time.monotonic() < deadline:
             state = self.store.delivery_status(ident)
             if state in ('sent', 'failed', 'cancelled', 'uncertain'):
-                if purpose == 'file' and capability == 'owner' and state == 'sent':
-                    original = self.exchange.parent / 'in' if self.exchange else None
-                    files = list(original.iterdir()) if original and original.is_dir() and self.file_request.export else []
-                    saved = files[0] if len(files) == 1 and files[0].suffix.lower() in ('.md', '.txt', '.docx') else stored
-                    if self.file_memory.last and self.file_request.source == self.file_memory.last[1]:
-                        saved = self.file_memory.last[2]
-                    self.file_memory.last = (time.monotonic() + 600, stored, saved)
-                    self.file_memory.pending = None
+                if purpose == 'file' and capability == 'owner':
+                    with self.turn_lock:
+                        if state == 'sent' and not (control and control.cancelled.is_set()):
+                            memory.confirmed(request, stored)
+                        else:
+                            memory.last = None
                 message = {
                     'sent': '微信已确认发出。', 'failed': '微信未完成发送，请查看诊断。',
                     'cancelled': '微信发送已取消。', 'uncertain': '已尝试提交，微信未能确认，请核对。'}[state]
@@ -1185,7 +1220,8 @@ class ConversationService:
             self.emit('log', message='微信审批范围太长，请在本机查看并缩小操作。')
             return reject_id
         with self.turn_lock:
-            if self.turn_control and not self.turn_control.protect():
+            control = self.turn_control
+            if control and not control.protect():
                 return reject_id
         body = f'【Webrige 权限确认 {code}】\n来自：{label}\n操作：{title}'
         if detail:
@@ -1200,10 +1236,12 @@ class ConversationService:
         self.emit('log', message='有一项操作需要额外权限，已安排通过微信私聊确认。')
         try:
             while time.monotonic() < request['deadline'] and not self.stop.is_set():
-                if event.wait(0.25) or not self.ready or self.account != account or self.store.approval_unavailable(request['delivery']):
+                if (event.wait(0.25) or not self.ready or self.account != account
+                        or control and control.cancelled.is_set() or self.store.approval_unavailable(request['delivery'])):
                     break
             current = settings_at(self.settings_path)
             authorized = request['accepted'] and not self.stop.is_set() and self.account == account and self.ready
+            authorized = authorized and not (control and control.cancelled.is_set())
             authorized = authorized and self.accepts_bridge(current) and self.approval_contact(current) == contact
             authorized = authorized and self.owner_turn(current, row)
             authorized = authorized and (row['chat'] == PREVIEW or row['chat'] in self.active(current))
@@ -1215,6 +1253,11 @@ class ConversationService:
                 self.pending_permission = None
                 self.store.cancel_approval(request['delivery'])
 
+    def clear_file_context(self, account, chat):
+        key = self.file_memory.key
+        if key and key[:2] == (account, chat):
+            self.file_memory = FileMemory()
+
     def desktop(self, command):
         kind = command.get('type')
         chat = clean(command.get('chat'), 180)
@@ -1223,7 +1266,13 @@ class ConversationService:
         elif kind == 'forget' and chat:
             account = 'local' if chat == PREVIEW else account_wxid(account_directory(settings_at(self.settings_path)))
             if account:
-                self.store.forget(account, chat)
+                with self.turn_lock:
+                    if self.turn_control and self.turn_control.conversation == (account, chat):
+                        self.turn_control.cancelled.set()
+                    self.clear_file_context(account, chat)
+                    self.mention_followups = {k: expiry for k, expiry in self.mention_followups.items()
+                                              if k[:2] != (account, chat)}
+                    self.store.forget(account, chat)
                 self.publish(chat)
         elif kind == 'reconnect' and chat:
             settings = settings_at(self.settings_path)
@@ -1238,6 +1287,7 @@ class ConversationService:
             with self.turn_lock:
                 busy = self.turn_control and self.turn_control.conversation == (account, chat)
                 if not busy:
+                    self.clear_file_context(account, chat)
                     self.store.reset_session(account, chat, engine)
             self.emit('session_reset', account=account, chat=chat, message=(
                 '这条聊天还在处理消息，等本轮结束后再点重连。' if busy else '下条消息会为这条聊天建立新的引擎会话。'))

@@ -553,9 +553,17 @@ class WindowsApp:
         old_identity = editor.GetRuntimeId()
         self.check_empty_draft(editor, owns_draft)
         pattern = NEW_TASK if task else NEW_CHAT
-        candidates = self.find(doc, lambda control: control.ControlTypeName == 'ButtonControl'
-                            and pattern.match(control.Name or '')
-                            and 'group/conversation-item' not in control.ClassName.split())
+        def new_button(control):
+            return (control.ControlTypeName == 'ButtonControl' and pattern.match(control.Name or '')
+                    and 'group/conversation-item' not in control.ClassName.split())
+
+        candidates = self.find(doc, new_button)
+        if not candidates and self.label == '豆包':
+            doc = self.open_doubao_sidebar()
+            editor, _ = self.composer(doc)
+            self.check_empty_draft(editor, owns_draft)
+            old_identity = editor.GetRuntimeId()
+            candidates = self.find(doc, new_button)
         buttons = [control for control in candidates if control.IsEnabled]
         if len(buttons) > 1:
             buttons = [control for control in buttons if self.is_new_entry(control)]
@@ -646,20 +654,20 @@ class WindowsApp:
 
     def open_doubao_sidebar(self):
         doc = self.document()
-        # 文档地址已经是主聊天界面时侧栏必然存在，不必遍历控件树确认。
-        if self.document_value(doc).startswith('chrome://doubao-chat/'):
-            return doc
-        if self.doubao_sidebar(doc) is not None or self.doubao_links(doc):
-            return doc
+        # The chat URL stays the same when the user collapses the sidebar.
         buttons = self.find(doc, lambda item: item.ControlTypeName == 'ButtonControl'
-                            and item.Name in ('展开侧栏', '收起侧栏'))
+                            and item.Name == '展开侧栏' and item.IsEnabled
+                            and 'group/conversation-item' not in item.ClassName.split())
         if len(buttons) == 1:
             self.invoke(buttons[0])
+            self._document_cache = self._composer_cache = None
             for _ in range(10):
                 time.sleep(0.15)
                 doc = self.document()
                 if self.doubao_sidebar(doc) is not None or self.doubao_links(doc):
                     return doc
+        elif self.doubao_sidebar(doc) is not None or self.doubao_links(doc):
+            return doc
         # 窗口被遮挡/缩在后面时 Web 控件会整体标成 offscreen，拉一次前台再找。
         try:
             from bridge.window_activation import activate
@@ -694,10 +702,11 @@ class WindowsApp:
         if self.label == APPS['doubao'][0]:
             # 文档地址里直接带当前对话 id（形如 …/chat/38459014661893378），
             # 比遍历侧栏快两个数量级。地址没有 id 时（首页）再回落。
-            match = re.search(r'/chat/(?:conversation_)?([0-9]{6,})', self.document_value(doc))
+            address = self.document_value(doc)
+            match = re.search(r'/chat/(?:conversation_)?([0-9]{6,})(?=[/?#]|$)', address)
             if match:
                 return 'conversation_' + match[1]
-            if str(self.document_value(doc)).startswith('chrome://doubao-chat/'):
+            if address.startswith('chrome://doubao-chat/'):
                 # 首页/刚新建的对话，地址里没有对话 id，本来就没有「当前对话」。
                 return None
             current = [link.AutomationId for link in self.doubao_links(doc, include_offscreen=True)
@@ -721,10 +730,19 @@ class WindowsApp:
         target = record.get('target')
         if self.label == APPS['doubao'][0] and isinstance(target, str):
             return bool(DOUBAO_CHAT_ID.fullmatch(target) and self.session_target(doc) == target)
-        # 这里要求标记行严格成行，TextPattern 会把块并成一行，所以走控件遍历（调用很少）。
-        lines = self.texts(doc)
         token = record['token']
+        if self.label == APPS['doubao'][0]:
+            fast = [self.document_text(doc)]
+            if result_text(fast, token) or self.request_sent(doc, fast, token):
+                return True
+        # TextPattern may merge blocks, so check individual controls as well.
+        lines = self.texts(doc)
         return bool(result_text(lines, token) or self.request_sent(doc, lines, token))
+
+    def confirms_doubao_target(self, doc, target, record):
+        # A sidebar switch can land between reading the answer and reading the URL.
+        return (DOUBAO_CHAT_ID.fullmatch(target) and self.session_is_current(doc, record)
+                and self.session_target(doc) == target)
 
     def request_sent(self, doc, lines, token):
         if not submitted_request(lines, token):
@@ -745,6 +763,10 @@ class WindowsApp:
             if doubao and isinstance(target, str) and DOUBAO_CHAT_ID.fullmatch(target):
                 matches = [link for link in self.doubao_links(doc, include_offscreen=True)
                            if link.AutomationId == target]
+                if not matches:
+                    doc = self.open_doubao_sidebar()
+                    matches = [link for link in self.doubao_links(doc, include_offscreen=True)
+                               if link.AutomationId == target]
             elif isinstance(target, list) and len(target) == 3:
                 kind, automation_id, title = target
                 matches = self.find(doc, lambda item: item.ControlTypeName == kind and item.AutomationId == automation_id
@@ -770,7 +792,7 @@ class WindowsApp:
                 if not selection:
                     return None
                 selection.Select()
-            self._composer_cache = None
+            self._document_cache = self._composer_cache = None
             for _ in range(12):
                 time.sleep(0.2)
                 try:
@@ -783,7 +805,11 @@ class WindowsApp:
                 return None
         editor, _ = self.composer(doc)
         self.check_empty_draft(editor, owns_draft)
-        return dict(record, target=self.session_target(doc) or record.get('target'))
+        current = self.session_target(doc)
+        if (self.label == APPS['doubao'][0] and record.get('target')
+                and current != record['target']):
+            raise AcpError('豆包在恢复会话时已切换，本轮未提交。')
+        return dict(record, target=current or record.get('target'))
 
     def empty_home(self, doc):
         panes = self.find(doc, lambda item: item.AutomationId == 'flow-chat-guidance-page')
@@ -951,15 +977,14 @@ class WindowsApp:
             raise TurnInterrupted()
         if not attachments and not remember_draft(draft, submitted=True):
             raise AcpError('无法记录桌面任务提交状态，这次没有发送。')
-        for _attempt in range(3):
-            if self.focused(editor):
-                break
+        if not self.focused(editor):
             self.focus(editor)
-            verify_destination()
-            if draft_matches(self.editor_text(editor), prompt, token) and self.focused(editor):
-                break
-            time.sleep(0.25)
-        else:
+        verify_destination()
+        if not active():
+            raise TurnInterrupted()
+        if not draft_matches(self.editor_text(editor), prompt, token):
+            raise AcpError(f'{self.label}发送前草稿已变化，本轮未提交。')
+        if not self.focused(editor):
             raise AcpError(f'{self.label}发送前的输入框焦点已变化。')
         self.uia.SendKeys('{Enter}', waitTime=0.15)
 
@@ -1109,6 +1134,11 @@ class WorkBuddyWindow(WindowsApp):
             raise TurnInterrupted()
         if not remember_draft(draft, submitted=True):
             raise AcpError('无法记录 WorkBuddy 任务提交状态，这次没有发送。')
+        verify_destination()
+        if not active():
+            raise TurnInterrupted()
+        if not self.focused(editor) or not draft_matches(self.editor_text(editor), prompt, token, title_removed=True):
+            raise AcpError('WorkBuddy 发送前输入框或草稿已变化，本轮未提交。')
         self.invoke(button)
 
 
@@ -1292,7 +1322,7 @@ class DesktopApp:
             with _WrgGuiMutex():
                 panel.connect()
                 panel.await_document()
-                previous_target = panel.session_target(panel.open_doubao_sidebar()) if not workbuddy else None
+                previous_target = panel.session_target(panel.document()) if not workbuddy else None
                 saved = previous(stamp)
                 if saved:
                     restored = panel.restore_session(saved_session(saved), self.owns_draft)
@@ -1350,7 +1380,18 @@ class DesktopApp:
                         answer = result_text(lines, token)
                     if not record['target'] and (answer or panel.request_sent(doc, lines, token)):
                         target = panel.session_target(doc)
-                        if target and (restored or target != previous_target):
+                        if answer and not workbuddy and not target:
+                            # A short answer can arrive before the chat URL receives its ID.
+                            for _ in range(4):
+                                if not active():
+                                    raise TurnInterrupted()
+                                time.sleep(0.1)
+                                doc = panel.document()
+                                target = panel.session_target(doc)
+                                if target:
+                                    break
+                        if (target and (restored or target != previous_target)
+                                and (workbuddy or panel.confirms_doubao_target(doc, target, record))):
                             record['target'] = target
                             remember(stamp, json.dumps(record, ensure_ascii=False))
                 except (COMError, AcpError):

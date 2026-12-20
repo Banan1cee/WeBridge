@@ -236,8 +236,8 @@ class DesktopDraftVerification(unittest.TestCase):
                 app.document, app.paste, app.focus = Mock(), Mock(), Mock()
                 editor = Mock()
                 app.composer = Mock(return_value=(editor, None))
-                app.editor_text = Mock(side_effect=['', prompt, prompt + ('用户补充' if changed else '')])
-                app.focused = Mock(side_effect=[False, True])
+                app.editor_text = Mock(side_effect=['', prompt, prompt + ('用户补充' if changed else ''), prompt])
+                app.focused = Mock(side_effect=[False, True, True])
                 submit, remember = Mock(return_value=True), Mock(return_value=True)
                 if changed:
                     with self.assertRaisesRegex(AcpError, '未核验'):
@@ -249,6 +249,23 @@ class DesktopDraftVerification(unittest.TestCase):
                     app.uia.SendKeys.assert_called_once_with('{Enter}', waitTime=0.15)
                     remember.assert_called_with(prompt, submitted=True)
                 app.focus.assert_called_once_with(editor)
+
+    def test_doubao_does_not_submit_a_draft_changed_during_final_checks(self):
+        from unittest.mock import Mock
+        from acp_client import AcpError
+        from desktop_client import WindowsApp
+
+        app = WindowsApp.__new__(WindowsApp)
+        app.label, app.uia, app.document = '豆包', Mock(), Mock()
+        app.composer = Mock(return_value=(Mock(), None))
+        app.paste_text = Mock()
+        app.focused = Mock(return_value=True)
+        token = '001122334455'
+        prompt = f'WEBRIGE-REQUEST-{token}\n自动回复'
+        app.editor_text = Mock(side_effect=['', prompt, prompt + '用户补充'])
+        with self.assertRaisesRegex(AcpError, '草稿'):
+            app.stage(prompt, token, (), lambda: True, lambda: True, Mock(return_value=True))
+        app.uia.SendKeys.assert_not_called()
 
     def test_doubao_records_draft_ownership_before_an_interrupted_paste(self):
         from unittest.mock import Mock
@@ -854,6 +871,35 @@ class SessionBindingVerification(unittest.TestCase):
             self.assertEqual(panel.restore_session(record, lambda _: False), record)
         panel.invoke.assert_called_once_with(original)
 
+    def test_doubao_expands_collapsed_sidebar_only_when_restoring_other_chat(self):
+        from unittest.mock import Mock
+        from desktop_client import WindowsApp
+
+        panel = WindowsApp.__new__(WindowsApp)
+        panel.label = '豆包'
+        panel.document = Mock(return_value='doc')
+        panel.document_value = Mock(side_effect=lambda _: 'chrome://doubao-chat/chat/' + current[0])
+        current = ['100001']
+        expand = Mock(Name='展开侧栏', ControlTypeName='ButtonControl', IsEnabled=True, ClassName='')
+        selected = Mock(AutomationId='conversation_100002', IsEnabled=True, IsOffscreen=False)
+        panel.doubao_links = Mock(side_effect=lambda *a, **kw: [selected] if visible[0] else [])
+        panel.doubao_sidebar = Mock(side_effect=lambda *a, **kw: selected if visible[0] else None)
+        panel.controls = Mock(return_value=[expand])
+        panel.composer = Mock(return_value=(Mock(), None))
+        panel.check_empty_draft = Mock()
+        visible = [False]
+        def invoke(item):
+            if item == expand:
+                visible[0] = True
+            elif item == selected:
+                current[0] = '100002'
+        panel.invoke = Mock(side_effect=invoke)
+        record = {'token': '001122aabbcc', 'target': 'conversation_100002', 'task': False}
+        with patch('desktop_client.time.sleep'):
+            self.assertEqual(panel.restore_session(record, lambda _: False), record)
+            self.assertEqual(panel.restore_session(record, lambda _: False), record)
+        self.assertEqual([call.args[0] for call in panel.invoke.call_args_list], [expand, selected])
+
     def test_workbuddy_reselects_an_existing_task_and_verifies_its_history(self):
         from unittest.mock import Mock
         from desktop_client import WorkBuddyWindow
@@ -1358,6 +1404,25 @@ class Verification(unittest.TestCase):
         finally:
             store.close()
 
+    def test_history_batches_receipts_and_keeps_uncertainty_visible(self):
+        store = Store(':memory:')
+        self.addCleanup(store.close)
+        for index in range(40):
+            turn = store.add('a', 'chat', str(index), 'sender', 'hello')
+            store.send_action(turn, 'a', 'chat', 'text', 'reply')
+            job = store.take_delivery('a', lambda _: True)
+            store.ack('a', job['id'], 'sent')
+        store.send_action(turn, 'a', 'chat', 'file', 'file')
+        job = store.take_delivery('a', lambda _: True)
+        store.ack('a', job['id'], 'uncertain')
+        queries = []
+        store.db.set_trace_callback(queries.append)
+        history = store.history('a', 'chat')
+        self.assertEqual(len(history), 40)
+        self.assertIn('微信已确认', history[0]['receipt'])
+        self.assertIn('发送结果待核对', history[-1]['receipt'])
+        self.assertLessEqual(sum(sql.strip().upper().startswith('SELECT') for sql in queries), 3)
+
     def test_private_document_starts_without_caption(self):
         path = self.directory / 'transport' / 'data' / 'media-cache' / 'first.txt'
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1790,8 +1855,105 @@ with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
         self.consume_delivery('reply')
         self.assertFalse(self.harness.turns)
 
+    def test_owner_selection_preserves_conversion_and_disambiguates_the_name(self):
+        from file_requests import matches
+        from document_ops import operate
+        self.configure_owner_files()
+        for name in ('报告', '客户报告', '客户报告修订'):
+            (self.directory / (name + '.md')).write_text(name + '正文', encoding='utf-8')
+        self.assertEqual(matches(self.directory, '把「客户报告.md」发我'), ['客户报告.md'])
+        self.incoming(text='把客户报告转成 PDF 然后发给我')
+        output = Path(self.consume_delivery('file'))
+        self.assertEqual(output.suffix, '.pdf')
+        self.assertIn('客户报告正文', operate(output, {'operation':'read'}, self.directory)['message'])
+        self.consume_delivery('reply')
+        (self.directory / '报告.md').rename(self.directory / '项目报告.md')
+        self.incoming(text='把报告转成PDF发给我', msg_id='choose')
+        choices = self.consume_delivery('reply')
+        self.assertIn('2. 客户报告修订.md', choices)
+        self.incoming(text='第二个', msg_id='index')
+        output = Path(self.consume_delivery('file'))
+        self.assertEqual(output.suffix, '.pdf')
+        self.assertIn('客户报告修订正文', operate(output, {'operation':'read'}, self.directory)['message'])
+        self.consume_delivery('reply')
+        self.incoming(text='把报告转成 PDF 发我', msg_id='pick_again')
+        self.consume_delivery('reply')
+        self.incoming(text='我选项目，改成 Word', msg_id='name')
+        self.assertEqual(Path(self.consume_delivery('file')).name, '项目报告-正文版.docx')
+        self.assertFalse(self.harness.turns)
+
+    def test_filename_words_and_punctuation_survive_direct_and_numbered_search(self):
+        from file_requests import Selection, matches
+        names = ('我的报告.md', '我报告.md', '客户文件.md', '客户.md',
+                 '合同-PDF版.md', '合同-版.pdf', '合同-版.md', '合同版.md')
+        for name in names:
+            (self.directory / name).write_text(name, encoding='utf-8')
+        selection = Selection(100, names)
+        for name in names:
+            with self.subTest(name=name):
+                self.assertEqual(matches(self.directory, f'把「{name}」发我'), [name])
+                self.assertEqual(list(selection.select(f'我选{name}')), [name])
+        folder = self.directory / '备份'
+        folder.mkdir()
+        (folder / '客户文件.md').write_text('old', encoding='utf-8')
+        self.assertCountEqual(matches(self.directory, '客户文件.md发我'), ['客户文件.md', '备份/客户文件.md'])
+        self.assertEqual(matches(self.directory, '发我备份/客户文件.md'), ['备份/客户文件.md'])
+
+    def test_owner_failed_direct_file_only_reports_once_after_repeated_ack(self):
+        self.configure_owner_files('doubao')
+        (self.directory / '客户报价.md').write_text('报价正文', encoding='utf-8')
+        for i, uncertain in enumerate([False, True]):
+            self.incoming(text='把客户报价发我', msg_id=f'file-{i}')
+            job = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+            self.assertEqual(job['delivery'], 'file')
+            result = {'id':job['id'], 'ok':False, 'uncertain':uncertain, 'error':'window_not_ready'}
+            self.request('/api/reminders/ack', result)
+            self.request('/api/reminders/ack', result)
+            feedback = self.consume_delivery('file_feedback')
+            self.assertIn('未能确认' if uncertain else '窗口没能切到前台', feedback)
+            self.until(lambda: self.store.history(self.account, 'private-1')[-1]['state'] != 'running')
+            self.assertFalse(self.request('/api/reminders/due')['items'])
+            history = self.store.history(self.account, 'private-1')[-1]
+            self.assertEqual(history['reply'], feedback)
+            self.assertEqual(history['reply_kind'], 'file_feedback')
+            self.assertIn('发送结果待核对' if uncertain else '发送失败', history['receipt'])
+
+    def test_forget_discards_pending_file_choice_and_recent_file(self):
+        self.configure_owner_files()
+        for name in ('春季方案', '秋季方案'):
+            (self.directory / (name + '.md')).write_text(name, encoding='utf-8')
+        self.incoming(text='把方案发来')
+        self.consume_delivery('reply')
+        self.service.desktop({'type':'forget','chat':'private-1'})
+        self.incoming(text='第二个', msg_id='choose')
+        self.assertIn('收到', self.consume_delivery('reply'))
+        self.incoming(text='发我春季方案', msg_id='new')
+        self.consume_delivery('file')
+        self.consume_delivery('reply')
+        self.service.desktop({'type':'forget','chat':'private-1'})
+        self.incoming(text='再发一遍', msg_id='repeat')
+        self.assertIn('收到', self.consume_delivery('reply'))
+
+    def test_file_selection_requires_delivered_list_and_unchanged_source(self):
+        self.configure_owner_files()
+        for name in ('报价春季', '报价秋季'):
+            (self.directory / (name + '.md')).write_text(name, encoding='utf-8')
+        self.incoming(text='把报价转成 PDF 发我')
+        job = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+        self.assertIn('编号', job['text'])
+        self.request('/api/reminders/ack', {'id':job['id'], 'ok':False})
+        self.incoming(text='1', msg_id='without_list')
+        self.assertIn('收到', self.consume_delivery('reply'))
+        self.incoming(text='把报价发来', msg_id='again')
+        self.assertIn('1. 报价春季.md', self.consume_delivery('reply'))
+        (self.directory / '报价春季.md').write_text('改动后的报价', encoding='utf-8')
+        self.incoming(text='1', msg_id='changed')
+        self.assertIn('已在电脑上更新', self.consume_delivery('reply'))
+        self.incoming(text='把报价春季.md的文件名发给我', msg_id='metadata')
+        self.assertIn('收到', self.consume_delivery('reply'))
+
     def test_numbered_selection_is_private_and_one_shot(self):
-        from file_requests import FileMemory, matches
+        from file_requests import FileMemory, Selection, matches
         self.configure_owner_files('doubao')
         for name in ['演讲稿_双人.md', '演讲稿_单人.md', '.演讲稿.md', 'secret演讲稿.md']:
             (self.directory / name).write_text('test', encoding='utf-8')
@@ -1807,12 +1969,12 @@ with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
         self.assertIn('收到', self.consume_delivery('reply'))
         memory = FileMemory()
         memory.key = 'owner'
-        memory.pending = (100, ('演讲稿_单人.md',))
+        memory.pending = Selection(100, ('演讲稿_单人.md',))
         self.assertFalse(memory.plan('other', self.directory, '1', False, now=90).send)
-        memory.pending = (100, ('演讲稿_单人.md',))
+        memory.pending = Selection(100, ('演讲稿_单人.md',))
         self.assertFalse(memory.plan('other', self.directory, '1', False, now=110).send)
         self.assertFalse(memory.plan('other', self.directory, '不要把演讲稿发给我', False).send)
-        memory.pending = (120, ())
+        memory.pending = Selection(120, ())
         selected = memory.plan('other', self.directory, '双人', False, now=115)
         self.assertEqual(selected.source.name, '演讲稿_双人.md')
         memory.last = (130, selected.source, selected.source)
@@ -2521,6 +2683,39 @@ assert statuses == [0], statuses
         self.assertIs(panel.open_new.call_args.kwargs['task'], False)
         self.assertEqual(panel.verify_doubao_chat.call_count, 4)
         self.assertEqual(panel.stage.call_args_list[0].args[2], [dict(items[0], name='photo.png')])
+
+    def test_doubao_waits_for_late_id_and_checks_turn_before_binding(self):
+        from unittest.mock import Mock
+        from desktop_client import DesktopApp, WindowsApp
+
+        engine = DesktopApp(self.directory, self.service.stop, self.service.emit, self.service.permission, key='doubao')
+        token = '001122aabbcc'
+        answer = f'WEBRIGE-RESULT-{token}\n已收到\nWEBRIGE-DONE-{token}'
+        for switched in (False, True):
+            panel = WindowsApp.__new__(WindowsApp)
+            panel.label = '豆包'
+            panel.clipboard_restore_failed = False
+            panel.connect, panel.await_document, panel.document = Mock(), Mock(), Mock()
+            panel.open_new, panel.stage, panel.configure = Mock(), Mock(), Mock()
+            panel.texts = Mock(return_value=[])
+            panel.document_text = Mock(side_effect=[answer, '另一个会话' if switched else answer])
+            panel.session_target = Mock(side_effect=[
+                'conversation_100001', None, None, 'conversation_100002', 'conversation_100002'])
+            remember = Mock()
+            with (
+                self.subTest(switched=switched),
+                patch('desktop_client.WindowsApp', return_value=panel),
+                patch('desktop_client.installed_app', return_value=self.directory / 'Doubao.exe'),
+                patch('desktop_client.secrets.token_hex', return_value=token),
+                patch('desktop_client._wrg_acquire_gui', return_value=1),
+                patch('desktop_client._wrg_release_gui'),
+                patch('desktop_client.time.sleep'),
+            ):
+                result = engine.execute({}, '', lambda _: None, remember, '测试', lambda **_: '')
+                self.assertEqual(result, '已收到')
+                panel.stage.assert_called_once()
+                record = json.loads(remember.call_args.args[1])
+                self.assertEqual(record['target'], None if switched else 'conversation_100002')
 
     def test_doubao_binds_submitted_chat_even_if_reply_times_out(self):
         from types import SimpleNamespace

@@ -176,6 +176,9 @@ internal sealed partial class WorkspaceWindow : Window
         Navigate("home");
         if (bridgeStart == null || bridgeStop == null || bridgeRestart == null)
             throw new InvalidDataException("工作台缺少桥接控制。");
+        if (ReplyAuthor(Record("state", "failed", "reply_kind", "file_feedback", "receipt", "  ·  发送结果待核对")) != "文件回传  ·  发送结果待核对" ||
+            ReplyAuthor(Record("state", "failed")) != "引擎状态")
+            throw new InvalidDataException("聊天记录未区分文件回传和引擎错误。");
         Navigate("engine");
         Pick(enginePicker, "codex");
         if (!EditingCodex || ModelKey != "codexModelChoice")
@@ -1269,14 +1272,20 @@ internal sealed partial class WorkspaceWindow : Window
                 timestamp = "    " + new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(seconds).ToLocalTime().ToString("MM-dd HH:mm");
             conversationPanel.Children.Add(Bubble(Text(row, "sender", "微信联系人") + timestamp, text, preview ? "#E4F2EC" : "#F2F5F7", preview));
             if (reply.Length != 0)
-                conversationPanel.Children.Add(Bubble(Text(row, "state") == "failed" ? "引擎状态" : Text(Persona(), "name", "助理") +
-                    Text(row, "receipt"), reply, preview ? "#F2F5F7" : "#E4F2EC", !preview));
+                conversationPanel.Children.Add(Bubble(ReplyAuthor(row), reply, preview ? "#F2F5F7" : "#E4F2EC", !preview));
             else if (Text(row, "state") == "queued" || Text(row, "state") == "running")
                 conversationPanel.Children.Add(Label(Text(row, "state") == "queued" ? "已接收 · 等待处理" : "引擎正在生成…", 12, false, "#52686B"));
             else if (Text(row, "state") == "interrupted" || Text(row, "state") == "cancelled")
                 conversationPanel.Children.Add(Label("处理已中断或取消", 12, false, "#9C4542"));
         }
         conversationScroll.ScrollToEnd();
+    }
+
+    private string ReplyAuthor(Dictionary<string, object> row)
+    {
+        if (Text(row, "reply_kind") == "file_feedback") return "文件回传" + Text(row, "receipt");
+        if (Text(row, "state") == "failed") return "引擎状态";
+        return Text(Persona(), "name", "助理") + Text(row, "receipt");
     }
 
     private Border Bubble(string author, string text, string color, bool right)

@@ -127,10 +127,6 @@ internal sealed partial class WorkspaceWindow
 
     private Window guideWindow;
     private Button guideButton;
-    private Border guideStrip;
-    private TextBlock guideTip;
-    private Button endGuide;
-    private bool guiding;
     private Expander faqPanel;
 
     private Button GuideButton()
@@ -235,12 +231,15 @@ internal sealed partial class WorkspaceWindow
         var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         var steps = Card(Column(
-            QuickStep("1", "选好 AI", "在电脑上登录一个 AI 客户端，例如豆包。先手动问一句“你好”，能收到回答后再在引导里选它。"),
-            Gap(14), QuickStep("2", "连接负责回复的微信", "电脑微信登录用来自动回复的账号，比如小号。选中后会尝试启动桥接。"),
-            Gap(14), QuickStep("3", "绑定自己的日常号为主人", "用手机上的日常号加小号为好友，先发一条消息。回到引导里绑定日常号，再从手机发句“你好”测试。")));
-        steps.Margin = new Thickness(0,0,0,12);
+            QuickStep("1", "选择 AI", "跟着对应客户端的示意图登录，打开空白对话。"),
+            Gap(10), QuickStep("2", "连接微信", "电脑登录负责回复的小号，对照聊天列表选对账号。"),
+            Gap(10), QuickStep("3", "绑定主人", "选择自己的日常号，绑定后从手机发一句“你好”。"),
+            Gap(10), QuickStep("4", "设置人设", "看看不同语气的回复示例，也可以沿用当前人设。"),
+            Gap(10), QuickStep("5", "接入聊天", "按需加群或好友，分别决定何时回复、能处理什么。")));
+        steps.Padding = new Thickness(16,12,16,12);
+        steps.Margin = new Thickness(0,0,0,10);
         var focus = Card(Column(Label("自动操作会抢焦点", 14, true, "#9C4542"), Gap(4),
-            HelpText("发送时，微信会切到前台，程序会粘贴并按回车。豆包和 WorkBuddy 也可能弹到前面。此时别打字、复制或切窗口，以免误发。要用电脑时，先点「停止桥接」，等自动操作结束。", "#192A2D")), "#FFFFFF");
+            HelpText("微信、豆包或 WorkBuddy 可能切到前台并自动输入。请先停下打字、复制和切窗。要用电脑时，点「停止桥接」并等操作结束。最小化不会暂停。", "#192A2D")), "#FFFFFF");
         focus.Padding = new Thickness(16,12,16,12);
         focus.Margin = new Thickness(0);
         scroll.Content = Column(Label("让微信自动回复", 23, true), Gap(5),
@@ -296,65 +295,6 @@ internal sealed partial class WorkspaceWindow
         return container;
     }
 
-    // Keep the instruction on the real settings page. Only explicit user actions change settings.
-    private Border GuideStrip()
-    {
-        guideTip = HelpText("", "#235F55");
-        guideTip.VerticalAlignment = VerticalAlignment.Center;
-        endGuide = Action("退出引导", delegate {
-            EndGuide();
-            if (currentPage != "engine" || modelPicker == null) Navigate(currentPage);
-        });
-        endGuide.Margin = new Thickness(12,0,0,0);
-        var line = new DockPanel();
-        DockPanel.SetDock(endGuide, Dock.Right);
-        line.Children.Add(endGuide);
-        line.Children.Add(guideTip);
-        guideStrip = new Border { Child = line, Visibility = Visibility.Collapsed, Background = Brush("#E2F2EB"),
-            Margin = new Thickness(23,10,23,0), Padding = new Thickness(16,8,10,8), CornerRadius = new CornerRadius(12) };
-        return guideStrip;
-    }
-
-    private UIElement guideConnection, guideConnected;
-
-    private void BeginGuide()
-    {
-        // Keep edits intact when opening help from an already open engine form.
-        guiding = true;
-        if (currentPage != "engine") Navigate("engine");
-        if (currentPage != "engine") { EndGuide(); return; }
-        UpdateGuide();
-        if (enginePicker != null) enginePicker.BringIntoView();
-    }
-
-    private void EndGuide()
-    {
-        guiding = false;
-        guideStrip.Visibility = Visibility.Collapsed;
-    }
-
-    private UIElement GuideEnginePage()
-    {
-        var message = Label("", 13, false, "#9C4542");
-        var save = Action("保存并继续", delegate {
-            object previous;
-            bool hadEngine = settings.TryGetValue("engine", out previous);
-            settings["engine"] = Selected(enginePicker);
-            if (Save()) { Navigate("wechat"); return; }
-            if (hadEngine) settings["engine"] = previous;
-            else settings.Remove("engine");
-            message.Text = "设置未保存，请检查数据目录权限。";
-        }, "AccentAction");
-        var note = HelpText("");
-        Action describe = delegate {
-            note.Text = Selected(enginePicker) == "workbuddy" ? "WorkBuddy 只支持主人私聊，请准备你自己的另一个微信号。"
-                : "所有已接入聊天都会使用这个引擎，原有权限不变。";
-        };
-        enginePicker.SelectionChanged += delegate { describe(); };
-        describe();
-        return Column(Card(Column(Label("你在电脑上用哪个 AI？", 18, true), Gap(14), enginePicker, Gap(10),
-            note, Gap(18), Row(save), message)));
-    }
 
     private bool IsGuideContact(Dictionary<string, object> contact)
     {
@@ -389,95 +329,6 @@ internal sealed partial class WorkspaceWindow
         return SaveOwnerContact(account, id, name, rows) ? "" : "无法保存主人和私聊设置，请检查数据目录权限。";
     }
 
-    private UIElement GuideWechatPage()
-    {
-        var page = Column();
-        var connection = Column(AccountCard());
-        if (SelectedAccount.Length > 0) connection.Children.Add(Card(Column(bridgeValue, Gap(10), Row(bridgeStart))));
-        guideConnection = connection;
-        page.Children.Add(connection);
-        var account = Label("回复账号  ·  " + (liveAccountName.Length > 0 ? liveAccountName + "  ·  " : "") + SelectedAccountId, 13, true);
-        account.VerticalAlignment = VerticalAlignment.Center;
-        var status = new DockPanel();
-        DockPanel.SetDock(bridgeStop, Dock.Right);
-        status.Children.Add(bridgeStop);
-        status.Children.Add(account);
-        var connected = Column(Card(status));
-        guideConnected = connected;
-        page.Children.Add(connected);
-        string owner = Text(CurrentApprover(), "name");
-        if (HasOwnerChat())
-        {
-            connected.Children.Add(Card(Column(Label("主人已绑定  ·  " + owner, 18, true), Gap(10),
-                HelpText("从主人微信给电脑上这个账号发一句“你好”，看看能否收到自动回复。"),
-                Gap(8), HelpText("自动发送时先别打字或切换窗口。没收到回复，可在「发送任务」查看进度。"))));
-            return page;
-        }
-
-        string accountId = SelectedAccountId;
-        var form = Column(Label("绑定主人微信", 18, true), Gap(7),
-            HelpText("选择你本人用来发指令的另一个微信号。找不到时，先从手机给回复账号发一条消息。"), Gap(12));
-        contactSearch = Editor("", false);
-        contactPicker = new ComboBox();
-        Field(form, "搜索昵称或备注", contactSearch);
-        Field(form, "主人微信", contactPicker);
-        form.Children.Add(HelpText("主人能在电脑工作区发起任务、批准额外权限。请核对账号，别把普通好友设为主人。", "#9C4542"));
-        var confirm = Toggle("我确认这是我本人的微信号", false);
-        confirm.IsEnabled = false;
-        var error = Label("", 12, false, "#9C4542");
-        var bind = Action("绑定主人并接入私聊", delegate {
-            var selected = contactPicker.SelectedItem as ComboBoxItem;
-            if (selected == null || confirm.IsChecked != true) return;
-            error.Text = BindGuideOwner(accountId, selected.Tag as string);
-            if (error.Text.Length == 0) Navigate("wechat");
-        }, "AccentAction");
-        bind.IsEnabled = false;
-        contactSearch.TextChanged += delegate { FilterContacts(); };
-        contactPicker.SelectionChanged += delegate {
-            confirm.IsChecked = false;
-            confirm.IsEnabled = contactPicker.SelectedItem != null;
-            error.Text = "";
-        };
-        confirm.Checked += delegate { bind.IsEnabled = confirm.IsEnabled; };
-        confirm.Unchecked += delegate { bind.IsEnabled = false; };
-        form.Children.Add(Gap(12));
-        form.Children.Add(confirm);
-        form.Children.Add(Gap(10));
-        form.Children.Add(Row(bind));
-        form.Children.Add(error);
-        connected.Children.Add(Card(form));
-        FilterContacts();
-        return page;
-    }
-
-    private void UpdateGuide()
-    {
-        if (!guiding) return;
-        guideStrip.Visibility = Visibility.Visible;
-        endGuide.Content = "退出引导";
-        if (currentPage == "engine")
-        {
-            guideTip.Text = "1 / 3　选一个已登录的 AI，保存后继续。";
-            return;
-        }
-        if (currentPage != "wechat" || guideConnection == null) return;
-        bool connected = SelectedAccount.Length > 0 && bridgeState == "running";
-        guideConnection.Visibility = connected ? Visibility.Collapsed : Visibility.Visible;
-        guideConnected.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
-        if (!connected)
-        {
-            guideTip.Text = SelectedAccount.Length == 0
-                ? "2 / 3　选择电脑上负责自动回复的微信。启动后会自动切换窗口，请暂停打字。"
-                : bridgeState == "stopped" ? "2 / 3　核对回复账号，点「启动桥接」。自动发送时请暂停打字。"
-                : "2 / 3　正在连接微信，请稍等。";
-            bridgeStart.Visibility = SelectedAccount.Length > 0 && bridgeState == "stopped" ? Visibility.Visible : Visibility.Collapsed;
-            return;
-        }
-        bool ready = HasOwnerChat();
-        guideTip.Text = ready ? "3 / 3　主人私聊已接入，可以从手机发消息测试了。"
-                             : "3 / 3　选择本人控制的另一个微信号，核对后绑定为主人。";
-        if (ready) endGuide.Content = "完成引导";
-    }
 
     // The third field contains alternate terms used in support requests.
     private static readonly string[][] Questions = {
@@ -643,10 +494,23 @@ internal sealed partial class WorkspaceWindow
         links.Single(b => Equals(b.Content, "免责声明")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         back();
         links.Single(b => Equals(b.Content, "带我设置")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        if (!dismissed || !guiding || currentPage != "engine" || !guideTip.Text.StartsWith("1 / 3"))
+        if (!dismissed || !guiding || currentPage != "engine" || guideStep != GuideStep.Engine)
             throw new InvalidDataException("未能开始快速上手。");
-        Navigate("wechat");
-        if (!guideTip.Text.StartsWith("2 / 3")) throw new InvalidDataException("账号指引缺失。");
+        Action<string> click = delegate(string name) {
+            HelpControls<Button>(viewport).Single(b => Equals(b.Content, name)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        };
+        foreach (string id in new[] { "deepseek","codex","doubao","workbuddy" })
+        {
+            Pick(enginePicker,id);
+            click("收到回复");
+            click(id == "workbuddy" ? "空白任务" : "空白对话");
+            if (settings.ContainsKey("engine")) throw new InvalidDataException("预览不应写入引擎设置。");
+        }
+        GuideTo(GuideStep.Wechat);
+        click("登录确认");
+        click("聊天主窗口");
+        click("回到 WeBridge");
+        if (guideStep != GuideStep.Wechat) throw new InvalidDataException("账号指引缺失。");
         settings["wechatAccount"] = "wxid_guide_abcd";
         bridgeState = "running";
         contacts.Add(Record("wxid", "wxid_test", "name", "本人"));
@@ -656,10 +520,11 @@ internal sealed partial class WorkspaceWindow
         foreach (var engine in new[] { "deepseek", "codex", "doubao", "workbuddy" })
         {
             settings["engine"] = engine;
-            Navigate("wechat");
-            var bind = HelpControls<Button>(guideConnected).Single(b => Equals(b.Content, "绑定主人并接入私聊"));
-            var confirmation = HelpControls<CheckBox>(guideConnected).Single();
-            if (bind.IsEnabled || contactPicker.Items.Count != 1 || !guideTip.Text.Contains("主人"))
+            GuideTo(GuideStep.Owner);
+            click("核对身份");
+            var bind = HelpControls<Button>(viewport).Single(b => Equals(b.Content, "绑定主人并接入私聊"));
+            var confirmation = HelpControls<CheckBox>(viewport).Single();
+            if (bind.IsEnabled || contactPicker.Items.Count != 1 || guideStep != GuideStep.Owner)
                 throw new InvalidDataException("主人选择范围或初始状态错误。");
             contactPicker.SelectedIndex = 0;
             if (bind.IsEnabled) throw new InvalidDataException("未经身份确认即可绑定。");
@@ -667,12 +532,39 @@ internal sealed partial class WorkspaceWindow
             if (!bind.IsEnabled) throw new InvalidDataException("确认后未启用绑定按钮。");
             contactPicker.SelectedIndex = -1;
             if (bind.IsEnabled || confirmation.IsChecked == true) throw new InvalidDataException("选择变化后必须重新确认。");
+            settings["approvalContact"] = Record("account","wxid_guide","id","wxid_test","name","本人");
+            settings["routes"] = new[] { Record("account","wxid_guide","id","wxid_test") };
+            GuideTo(GuideStep.Owner);
+            click("继续设置人设");
+            var presets = HelpControls<ComboBox>(viewport).Single();
+            presets.SelectedIndex = presets.Items.Count - 1;
+            click("说话风格");
+            click("回复示例");
+            presets.SelectedIndex = 0;
+            click("沿用并继续");
+            if (guideStep != GuideStep.Chat || settings.ContainsKey("persona")) throw new InvalidDataException("人设预览异常。");
+            if (engine == "workbuddy")
+            {
+                if (contactPicker != null) throw new InvalidDataException("不应启用未适配的群聊。");
+                click("完成设置");
+            }
+            else
+            {
+                if (contactPicker.Items.Count != 1 || HelpControls<CheckBox>(viewport).Any(c => c.IsChecked == true))
+                    throw new InvalidDataException("可接入的群聊或默认权限异常。");
+                click("聊天权限");
+                click("以后调整");
+                click("暂不添加");
+            }
+            if (guideStep != GuideStep.Finish || Routes().Count != 1) throw new InvalidDataException("跳过时改变了接入设置。");
+            settings.Remove("approvalContact");
+            settings.Remove("routes");
         }
         settings.Remove("engine");
         settings.Remove("wechatAccount");
         contacts.Clear();
         bridgeState = "stopped";
-        endGuide.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        HelpControls<Button>(guideStrip).Single(b => Equals(b.Content,"退出引导")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         if (guiding || guideStrip.Visibility != Visibility.Collapsed) throw new InvalidDataException("无法退出引导。");
         links.Single(b => Equals(b.Content, "常见问题")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         if (currentPage != "diagnostics" || !faqPanel.IsExpanded) throw new InvalidDataException("常见问题未展开。");

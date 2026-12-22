@@ -10,6 +10,7 @@ using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Markup;
@@ -348,6 +349,17 @@ internal sealed partial class WorkspaceWindow : Window
         catch (Exception) { activity.Add("无法读取旧设置，已加载默认人设。"); }
     }
 
+    private bool TrySaveSetting(string key, object value)
+    {
+        object previous;
+        bool hadValue = settings.TryGetValue(key, out previous);
+        settings[key] = value;
+        if (Save()) return true;
+        if (hadValue) settings[key] = previous;
+        else settings.Remove(key);
+        return false;
+    }
+
     private bool Save()
     {
         try
@@ -485,9 +497,15 @@ internal sealed partial class WorkspaceWindow : Window
 
     private void Navigate(string key)
     {
+        ShowPage(key, GuideStep.None);
+    }
+
+    private void ShowPage(string key, GuideStep step)
+    {
         if (currentPage == "persona" && !ConfirmDiscardPersona()) return;
-        if (guiding && key != "engine" && key != "wechat") EndGuide();
-        guideConnection = guideConnected = null;
+        guideStep = step;
+        guideStatus = null;
+        ShowGuideProgress();
         personaDraftDirty = null;
         currentPage = key;
         pageTitle.Text = pages[key][0];
@@ -510,7 +528,7 @@ internal sealed partial class WorkspaceWindow : Window
         UIElement body;
         switch (key)
         {
-            case "persona": body = PersonaPage(); break;
+            case "persona": body = guiding ? GuidePersonaPage() : PersonaPage(); break;
             case "wechat": body = WeChatPage(); break;
             case "tasks": body = TasksPage(); break;
             case "history": body = HistoryPage(); break;
@@ -520,7 +538,7 @@ internal sealed partial class WorkspaceWindow : Window
             case "diagnostics": body = DiagnosticPage(); break;
             default: body = HomePage(); break;
         }
-        if (key == "persona") viewport.Children.Add(body);
+        if (key == "persona" && !guiding) viewport.Children.Add(body);
         else viewport.Children.Add(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                                                      Padding = new Thickness(23, 16, 23, 12), HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
         EnterPage(viewport.Children[0]);
@@ -541,7 +559,7 @@ internal sealed partial class WorkspaceWindow : Window
 
     private void Status()
     {
-        UpdateGuide();
+        if (guideStatus != null) guideStatus();
         topState.Text = "微信桥接  ·  " + bridgeStatus;
         if (bridgeValue != null) bridgeValue.Text = bridgeStatus;
         if (engineValue != null) engineValue.Text = engineStatus;
@@ -845,14 +863,9 @@ internal sealed partial class WorkspaceWindow : Window
         var save = Action("保存人设", delegate
         {
             if (!validPersona()) return;
-            object previous;
-            bool hadPersona = settings.TryGetValue("persona", out previous);
             var fields = currentFields();
-            settings["persona"] = fields;
-            if (!Save())
+            if (!TrySaveSetting("persona", fields))
             {
-                if (hadPersona) settings["persona"] = previous;
-                else settings.Remove("persona");
                 feedback.Text = "保存失败，请检查 WeBridge 的本地目录权限。";
                 return;
             }
@@ -913,11 +926,13 @@ internal sealed partial class WorkspaceWindow : Window
         string selected = previous == null ? null : previous.Tag as string;
         contactPicker.Items.Clear();
         if (SelectedAccountId.Length == 0) { contactPicker.IsEnabled = false; return; }
-        foreach (var entry in contacts.Where(row => (!guiding || IsGuideContact(row)) &&
-            ContactName(row).IndexOf(term, StringComparison.CurrentCultureIgnoreCase) >= 0).Take(250))
+        foreach (var entry in contacts.Where(row => (!guiding || GuideCandidate(row)) &&
+            (ContactName(row).IndexOf(term, StringComparison.CurrentCultureIgnoreCase) >= 0 ||
+             (guiding && (Text(row, "name").IndexOf(term, StringComparison.CurrentCultureIgnoreCase) >= 0 ||
+                          Text(row, "wxid").IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0)))).Take(250))
         {
             string id = Text(entry, "wxid");
-            string label = guiding ? ContactName(entry) + "  ·  " + id
+            string label = guiding ? (id.EndsWith("@chatroom") ? "群聊 · " : "") + ContactName(entry) + "  ·  " + id
                 : (id.EndsWith("@chatroom") ? "群聊  ·  " : "私聊  ·  ") + ContactName(entry);
             var item = new ComboBoxItem { Content = label, Tag = id };
             contactPicker.Items.Add(item);
@@ -1044,7 +1059,7 @@ internal sealed partial class WorkspaceWindow : Window
         liveAccountName = "";
         windowVerified = uiaReady = false;
         accountWindowReason = "";
-        Navigate("wechat");
+        ShowPage("wechat", guideStep);
         if (launched) BridgeCommand("restart_bridge"); else Attach();
     }
 
@@ -1053,15 +1068,18 @@ internal sealed partial class WorkspaceWindow : Window
         accountStatus = Label("", 13, true);
         uiaStatus = Label("", 12, false, "#52686B");
         var card = Column(Label("登录账号", 16, true), Gap(6), accountStatus, Gap(4), uiaStatus, Gap(10));
-        if (guiding) uiaStatus.Visibility = Visibility.Collapsed;
         var choices = new WrapPanel();
         foreach (var row in wechatAccounts)
         {
             string id = Text(row, "id");
             string name = Text(row, "name");
             bool selected = Text(row, "account") == SelectedAccount;
-            var tile = Action(name.Length == 0 ? id : name + " · " + id, delegate { SelectWechatAccount(row); },
+            string caption = name.Length == 0 ? id : name + " · " + id;
+            var tile = Action("", delegate { SelectWechatAccount(row); },
                               selected ? "AccentAction" : "Action");
+            tile.Content = new TextBlock { Text = caption, Foreground = selected ? Brushes.White : Brush("#192A2D"),
+                TextWrapping = TextWrapping.Wrap, MaxWidth = guiding ? 185 : 420 };
+            AutomationProperties.SetName(tile, caption);
             tile.Margin = new Thickness(0, 0, 8, 8);
             tile.ToolTip = Object.Equals(Value(row, "live"), true) ? "已检测到这个账号正在登录" : "本机有这个账号的数据";
             choices.Children.Add(tile);
@@ -1110,6 +1128,22 @@ internal sealed partial class WorkspaceWindow : Window
             Label("界面效果", 14, true), Gap(8), Row(solid, new Border { Width = 20 }, reduce)));
     }
 
+    private string AddChatRoute(string account, string id, string capability, bool mentionOnly)
+    {
+        if (String.IsNullOrEmpty(id) || account.Length == 0 || account != SelectedAccountId)
+            return "请先选登录账号，再选择该账号的会话。";
+        var contact = contacts.FirstOrDefault(row => Text(row, "wxid") == id);
+        if (contact == null) return "联系人已变化，请重新选择。";
+        var rows = Routes();
+        if (rows.Any(row => Text(row, "id") == id && Text(row, "account", account) == account))
+            return "该聊天已接入，请在「已接入」中调整权限或恢复。";
+        rows.Add(Record("id", id, "name", ContactName(contact), "account", account, "enabled", true,
+                        "capability", capability, "mode", id.EndsWith("@chatroom") && mentionOnly ? "at" : "auto"));
+        if (!TrySaveSetting("routes", rows)) return "未能保存，请检查数据目录的写入权限。";
+        Log("已接入「" + ContactName(contact) + "」。");
+        return "";
+    }
+
     private UIElement WeChatPage()
     {
         var page = Page("微信桥接", "管理桌面微信的收发、接入会话与微信授权。");
@@ -1135,29 +1169,8 @@ internal sealed partial class WorkspaceWindow : Window
         var selectionHint = Label("", 12, false, "#9C4542");
         var action = Action("接入聊天", delegate
         {
-            var item = contactPicker.SelectedItem as ComboBoxItem;
-            string account = SelectedAccountId;
-            if (item == null || account.Length == 0) { Log("请先选登录账号，再选择该账号的会话。"); return; }
-            string id = item.Tag as string;
-            var contact = contacts.FirstOrDefault(row => Text(row, "wxid") == id);
-            var rows = Routes();
-            var existing = rows.FirstOrDefault(row => Text(row, "id") == id && Text(row, "account", account) == account);
-            if (existing != null) { Log("该聊天已接入，请在下方「已接入」中调整权限或恢复。"); return; }
-            rows.Add(Record("id", id, "name", ContactName(contact), "account", account, "enabled", true,
-                            "capability", Text(newCapability, "capability"),
-                            "mode", id.EndsWith("@chatroom") && groupMode.SelectedIndex == 0 ? "at" : "auto"));
-            object before = Value(settings, "routes");
-            settings["routes"] = rows;
-            if (Save())
-            {
-                Log("已接入「" + ContactName(contact) + "」。");
-                Navigate("wechat");
-            }
-            else
-            {
-                settings["routes"] = before;
-                selectionHint.Text = "未能保存，请检查数据目录的写入权限。";
-            }
+            selectionHint.Text = AddChatRoute(SelectedAccountId, Selected(contactPicker), Text(newCapability, "capability"), groupMode.SelectedIndex == 0);
+            if (selectionHint.Text.Length == 0) Navigate("wechat");
         }, "AccentAction");
         controls.Children.Add(action);
         controls.Children.Add(selectionHint);
@@ -1293,9 +1306,9 @@ internal sealed partial class WorkspaceWindow : Window
         row["capability"] = current.Length == 0 ? "chat" : current;
     }
 
-    private StackPanel CapabilityOptions(Dictionary<string, object> row, bool existing)
+    private StackPanel CapabilityOptions(Dictionary<string, object> row, bool existing, bool currentEngineOnly = false)
     {
-        var panel = Column(Gap(5), Label("默认聊天与看图 · 可多选", 12, false, "#52686B"));
+        var panel = Column(Gap(5), Label("默认聊天与看图 · 可多选", 12, false, "#52686B"), Gap(6));
         Action<string, string> add = delegate(string key, string label)
         {
             var box = Toggle(label, Text(row, "capability").Split('+').Contains(key));
@@ -1308,7 +1321,8 @@ internal sealed partial class WorkspaceWindow : Window
             panel.Children.Add(box);
         };
         add("attachments", "处理附件 · 读取与回传");
-        add("research", "联网搜索 · DSH / 豆包");
+        if (!currentEngineOnly || Text(settings,"engine") == "deepseek" || Text(settings,"engine") == "doubao")
+            add("research", "联网搜索 · DSH / 豆包");
         if (Text(row, "libraryFolder").Length > 0) add("library", "检索资料库 · DSH / Codex");
         return panel;
     }
@@ -1564,17 +1578,21 @@ internal sealed partial class WorkspaceWindow : Window
         }
     }
 
+    private ComboBox EngineChoices(string engine)
+    {
+        var picker = new ComboBox();
+        foreach (string key in new[] { "deepseek", "codex", "doubao", "workbuddy" })
+            picker.Items.Add(Choice(key, EngineLabel(key)));
+        Pick(picker, engine);
+        return picker;
+    }
+
     private UIElement EnginePage()
     {
         var page = Page("模型与推理", "选择本机引擎、模型、推理程度和工作区。");
         var profile = Column(Label("当前引擎", 19, true), Gap(5));
-        enginePicker = new ComboBox();
-        enginePicker.Items.Add(Choice("deepseek", "DeepSeek Harness"));
-        enginePicker.Items.Add(Choice("codex", "Codex"));
-        enginePicker.Items.Add(Choice("doubao", EngineLabel("doubao")));
-        enginePicker.Items.Add(Choice("workbuddy", EngineLabel("workbuddy")));
-        Pick(enginePicker, Text(settings, "engine", "deepseek"));
-        if (guiding) return GuideEnginePage();
+        enginePicker = EngineChoices(Text(settings, "engine", "deepseek"));
+        if (guiding) return GuideEnginePage(enginePicker);
         Field(profile, "引擎", enginePicker);
         engineValue = Label(engineStatus, 13, false, "#52686B");
         profile.Children.Add(engineValue);
@@ -1647,7 +1665,6 @@ internal sealed partial class WorkspaceWindow : Window
             if (Save())
             {
                 hint.Text = "已保存，下次对话时使用。";
-                if (guiding) Navigate("wechat");
             }
         }, "AccentAction"), Action("重新检测本机引擎", delegate { Send(Record("type", "catalog")); })));
         profile.Children.Add(Gap(7));
@@ -1871,7 +1888,8 @@ internal sealed partial class WorkspaceWindow : Window
                     accountCatalogLoaded = true;
                     wechatAccounts.Clear();
                     wechatAccounts.AddRange(Items(Value(item, "items")));
-                    if (currentPage == "wechat") Navigate("wechat");
+                    if (currentPage == "wechat" && (!guiding || guideStep == GuideStep.Wechat))
+                        ShowPage("wechat", guideStep);
                     if (Text(item, "error").Length > 0) Log(Text(item, "error"));
                     break;
                 case "contacts":

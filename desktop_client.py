@@ -441,7 +441,7 @@ class WindowsApp:
         self._composer_cache = (editors[0], scope, doc_id)
         return editors[0], scope
 
-    def await_document(self, timeout=15.0):
+    def await_document(self, timeout=30.0):
         """等客户端把页面渲染出来（刚启动/刚更新后的第一次调用）。"""
         if self.label == APPS['workbuddy'][0]:
             # 5.13 最小化或收进托盘后无障碍树会消失，轮到本轮时先还原并置前。
@@ -1580,19 +1580,114 @@ class WorkBuddyWindow(WindowsApp):
             if not selection:
                 raise AcpError('WorkBuddy 新建任务控件不支持安全调用。')
             selection.Select()
-        for _ in range(15):
+        for _ in range(25):
             time.sleep(0.2)
-            doc = self.document()
-            fresh = self.find(doc, lambda control: control.ControlTypeName == 'TabItemControl'
-                              and control.Name == '新建任务')
-            if len(fresh) == 1:
-                selection = fresh[0].GetPattern(self.uia.PatternId.SelectionItemPattern)
-                if selection and selection.IsSelected:
-                    self._composer_cache = None
-                    editor, _ = self.composer(doc)
-                    if not self.editor_text(editor):
-                        return doc
+            try:
+                doc = self.document()
+                fresh = self.find(doc, lambda control: control.ControlTypeName == 'TabItemControl'
+                                  and control.Name == '新建任务')
+                if len(fresh) == 1:
+                    selection = fresh[0].GetPattern(self.uia.PatternId.SelectionItemPattern)
+                    if selection and selection.IsSelected:
+                        self._composer_cache = None
+                        editor, _ = self.composer(doc)
+                        if not self.editor_text(editor):
+                            return doc
+            except (AcpError, COMError):
+                # 切换页面瞬间控件树可能短暂重建，继续等下一次轮询。
+                continue
         raise AcpError('WorkBuddy 未切换到可核验的空白任务。')
+
+    @staticmethod
+    def _compact_text(text):
+        return ''.join((text or '').replace('\ufeff', '').replace('\u200b', '').split())
+
+    def _paste_chunk(self, editor, value, timeout=2.0):
+        """粘贴一片并等到它真正出现在输入框后再恢复剪贴板。"""
+        clip = self.clipboard
+        self.focus(editor)
+        try:
+            self.ole.OleInitialize()
+        except self.clipboard_errors as error:
+            raise AcpError('无法初始化 Windows 剪贴板，这次没有提交客户端任务。') from error
+        try:
+            for attempt in range(3):
+                try:
+                    previous = self.ole.OleGetClipboard()
+                    clip.OpenClipboard()
+                    break
+                except self.clipboard_errors as error:
+                    if attempt == 2:
+                        raise AcpError('Windows 剪贴板正被占用，这次没有提交客户端任务。') from error
+                    time.sleep(0.15)
+            try:
+                clip.EmptyClipboard()
+                clip.SetClipboardText(value, 13)
+            finally:
+                clip.CloseClipboard()
+            sequence = clip.GetClipboardSequenceNumber()
+            before = self._compact_text(self.editor_text(editor))
+            chunk = self._compact_text(value)
+            landed = False
+            try:
+                for attempt in range(3):
+                    try:
+                        focused = self.focused(editor)
+                    except (COMError, OSError):
+                        focused = False
+                    if not focused:
+                        self.focus(editor)
+                    if clip.GetClipboardSequenceNumber() != sequence:
+                        break
+                    self.uia.SendKeys('{Ctrl}v', waitTime=0.15)
+                    deadline = time.monotonic() + timeout
+                    while time.monotonic() < deadline:
+                        time.sleep(0.08)
+                        current = self._compact_text(self.editor_text(editor))
+                        if (current == before + chunk
+                                or (current.startswith(before) and current.endswith(chunk)
+                                    and len(current) >= len(before) + len(chunk))):
+                            landed = True
+                            break
+                    if landed:
+                        break
+                    time.sleep(0.15)
+            finally:
+                if clip.GetClipboardSequenceNumber() == sequence:
+                    try:
+                        self.ole.OleSetClipboard(previous)
+                    except self.clipboard_errors:
+                        self.clipboard_restore_failed = True
+            return landed
+        except self.clipboard_errors as error:
+            raise AcpError('Windows 剪贴板未能完成输入，这次没有提交客户端任务。') from error
+        finally:
+            ctypes.windll.ole32.OleUninitialize()
+
+    def paste_text(self, editor, text):
+        """分片粘贴并逐片核验；5.13 的粘贴是异步的，不能按固定时间恢复剪贴板。"""
+        limit = int(getattr(self, 'paste_limit', 0) or 0)
+        chunks = ([text] if not limit or len(text) <= limit
+                  else [text[index:index + limit] for index in range(0, len(text), limit)])
+        for chunk in chunks:
+            landed = False
+            for _ in range(3):
+                if self._paste_chunk(editor, chunk):
+                    landed = True
+                    break
+                # 5.13 粘贴后可能重建编辑器节点，换新控件再试。
+                self._composer_cache = None
+                try:
+                    editor, _ = self.composer(self.document())
+                except AcpError:
+                    pass
+            if not landed:
+                raise AcpError('WorkBuddy 输入框未能接收粘贴内容，这次没有提交。')
+            self._composer_cache = None
+            try:
+                editor, _ = self.composer(self.document())
+            except AcpError:
+                pass
 
     def stage(self, prompt, token, attachments, active, can_submit, remember_draft, verify_destination=lambda: None):
         editor, scope = self.composer(self.document())

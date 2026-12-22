@@ -1339,6 +1339,57 @@ class WorkBuddyVerification(unittest.TestCase):
         self.assertEqual(history.call_args.args[0], saved['token'])
         panel.stage.assert_called_once()
 
+    def test_workbuddy_draft_scroll_keeps_verified_turn_but_not_hidden_other_task(self):
+        from unittest.mock import Mock
+        from desktop_client import WorkBuddyWindow
+        panel = object.__new__(WorkBuddyWindow)
+        panel.label = 'WorkBuddy'
+        start, end = 'WEBRIDGE-RESULT-' + self.token, 'WEBRIDGE-DONE-' + self.token
+        panel.composer = Mock(return_value=('editor', None))
+        panel.editor_text = Mock(return_value='本轮附件提示')
+        panel.texts = lambda doc, include_offscreen=False: [start, '上一轮回复', end] if include_offscreen else [end]
+        panel.document_text = Mock(return_value=f'标题 {start}\n上一轮回复\n{end} 新草稿')
+        rec = dict(token=self.token)
+        self.assertTrue(panel.session_is_current('doc', rec))
+        panel.editor_text.return_value = start + '\n上一轮回复\n' + end
+        self.assertFalse(panel.session_is_current('doc', rec))
+        panel.editor_text.return_value = '普通草稿'
+        for other in ('其他任务', f'首行 {start}，末行 {end}，不要复述。'):
+            panel.document_text.return_value = other
+            self.assertFalse(panel.session_is_current('doc', rec))
+
+    def test_workbuddy_clears_only_its_exact_draft_on_pre_submit_failure(self):
+        from unittest.mock import Mock
+        from desktop_client import WorkBuddyWindow
+        from acp_client import AcpError
+        prompt = 'WEBRIDGE-REQUEST-' + self.token + '\n本轮测试输入'
+        for modified in (False, True):
+            panel = object.__new__(WorkBuddyWindow)
+            panel.document, panel.invoke = Mock(), Mock()
+            panel.composer = Mock(return_value=(Mock(), Mock()))
+            panel.focused = Mock(return_value=True)
+            panel.editor_text = Mock(side_effect=['', prompt, prompt + ('手动编辑' if modified else '')])
+            panel.check_empty_draft = Mock()
+            panel.paste_text = Mock()
+            panel.send_button = Mock(return_value=Mock(IsEnabled=True))
+            with self.assertRaisesRegex(AcpError, '对话变化'):
+                panel.stage(prompt, self.token, (), lambda: True, Mock(side_effect=AcpError('对话变化')), Mock())
+            self.assertEqual(panel.check_empty_draft.call_count, int(not modified))
+            panel.invoke.assert_not_called()
+
+    def test_workbuddy_file_never_replaces_an_attachment_or_joins_other_senders(self):
+        store = Store(self.root / 'queue.sqlite3')
+        self.addCleanup(store.close)
+        file = dict(sender='owner', mergeable=True, attachment={'name':'sample.apk.1'}, attachment_kind='file',
+                    file_status='ready')
+        for chat, prior, text in [('other', dict(sender='different', mergeable=True), '看看文件'),
+                                  ('duplicate', file, '看看文件'), ('unrelated', dict(sender='owner', mergeable=True), '你好'),
+                                  ('outbound', dict(sender='owner', mergeable=True), '发送给我之前的文件')]:
+            a = store.add('account', chat, '1', 'user', text, prior)
+            b = store.add('account', chat, '2', 'user', '文件', file, workbuddy_file=True)
+            self.assertNotEqual(a, b)
+            self.assertIsNone(store.add('account', chat, '2', 'user', '文件', file, workbuddy_file=True))
+
     def test_workbuddy_retry_does_not_overwrite_a_new_copy(self):
         from unittest.mock import Mock
         from desktop_client import WorkBuddyWindow
@@ -2203,6 +2254,31 @@ class Verification(unittest.TestCase):
         self.assertEqual(preview_arguments('第 3-500 页', '.pptx')['pages'], [3, 4, 5, 6, 7])
         self.assertEqual(preview_arguments('第2段', '.docx')['pages'], [2])
         self.assertNotIn('pages', preview_arguments('第2段', '.pdf'))
+
+    def test_workbuddy_caption_then_apk_is_one_turn_with_real_readonly_preview(self):
+        cfg = json.loads(self.settings.read_text(encoding='utf8'))
+        cfg.update(engine='workbuddy', workspace=str(self.directory), replyDelayMs=350,
+                   approvalContact=dict(account=self.account, id='private-1'))
+        self.settings.write_text(json.dumps(cfg), encoding='utf8')
+        path = self.directory/'transport/data/media-cache/demo.apk.1'
+        path.parent.mkdir(parents=True)
+        with ZipFile(path, 'w') as z:
+            z.writestr('AndroidManifest.xml', '<manifest/>')
+            z.writestr('assets/check.txt', 'check-value-913')
+        source = path.read_bytes()
+        self.incoming(text='看看这个文件')
+        self.incoming(msg_id='file', text='收到微信文件附件。', attachment_only=True,
+                      attachment_kind='file', attachment={'path':str(path)})
+        self.until(lambda: self.harness.turns)
+        self.assertEqual(len(self.store.history(self.account, 'private-1')), 1)
+        self.assertEqual(self.harness.turns[0][0], '看看这个文件')
+        self.assertIn('check-value-913', self.harness.turns[0][3])
+        self.assertIn('AndroidManifest.xml', self.harness.turns[0][3])
+        self.assertEqual(self.harness.attachments[0]['name'], 'demo.apk')
+        self.assertEqual(path.read_bytes(), source)
+        self.incoming(msg_id='follow', text='这个 APK 里有什么？')
+        self.until(lambda: len(self.harness.turns) == 2)
+        self.assertIn('check-value-913', self.harness.turns[1][3])
 
     def test_document_preview_reaches_all_engines(self):
         settings = json.loads(self.settings.read_text(encoding='utf-8'))

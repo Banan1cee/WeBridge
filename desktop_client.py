@@ -361,7 +361,9 @@ class WindowsApp:
         cached = getattr(self, '_document_cache', None)
         if cached is not None:
             try:
-                if cached.Exists(0, 0):
+                hidden = (self.label == APPS['workbuddy'][0]
+                          and (self.windows.IsIconic(self.hwnd) or not self.windows.IsWindowVisible(self.hwnd)))
+                if not hidden and cached.Exists(0, 0):
                     return cached
             except (COMError, OSError):
                 pass
@@ -378,8 +380,16 @@ class WindowsApp:
             return found
         docs = app_docs(root)
         if len(docs) != 1 and os.name == 'nt':
-            # WorkBuddy 5.13（Electron）空闲一段时间后会让渲染进程的无障碍树休眠，
-            # 顶层窗口只剩原生 Pane；显式发 WM_GETOBJECT(OBJID_CLIENT) 让渲染进程重建。
+            # WorkBuddy 5.13（Electron）最小化/托盘或空闲后会让渲染进程的无障碍树消失，
+            # 顶层窗口只剩原生 Pane：每次读取失败都先还原置前窗口，再显式发
+            # WM_GETOBJECT(OBJID_CLIENT) 让渲染进程重建控件树。
+            if self.label == APPS['workbuddy'][0]:
+                try:
+                    from bridge.window_activation import activate
+                    activate(self.hwnd)
+                    time.sleep(0.2)
+                except (ImportError, OSError):
+                    pass
             try:
                 from ctypes import wintypes
                 send = ctypes.windll.user32.SendMessageTimeoutW
@@ -559,14 +569,23 @@ class WindowsApp:
         return rows
 
     def close_options(self, key, task):
-        for _ in range(3):
+        for _ in range(2):
             trigger = self.model_trigger(key, task)
             menus = self.find(self.document(), lambda item: item.ControlTypeName == 'MenuControl'
                               and item.Name == trigger.Name, include_offscreen=True)
             if len(menus) != 1:
                 return
-            self.invoke(trigger)
-            time.sleep(0.15)
+            # 优先用折叠模式关闭，避免关闭动画期间再次触发把菜单又点开。
+            collapse = trigger.GetPattern(self.uia.PatternId.ExpandCollapsePattern)
+            if collapse is not None and collapse.ExpandCollapseState == self.uia.ExpandCollapseState.Expanded:
+                collapse.Collapse()
+            else:
+                self.invoke(trigger)
+            for _ in range(8):
+                time.sleep(0.1)
+                if len(self.find(self.document(), lambda item: item.ControlTypeName == 'MenuControl'
+                                 and item.Name == trigger.Name, include_offscreen=True)) != 1:
+                    return
 
     def reasoning_rows(self, menu):
         entries = self.find(menu, lambda item: item.ControlTypeName in ('MenuItemControl', 'ButtonControl')

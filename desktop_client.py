@@ -110,9 +110,11 @@ DOUBAO_MODELS = ('自动', '豆包 2.1 Lite', '豆包 2.1 Pro', 'DeepSeek V4.1 F
                  'Kimi K3', 'GLM 5.3', 'GLM 5.3 Flash', 'DeepSeek V4 Pro')
 WORKBUDDY_MODELS = ('快速', '均衡', '极致', 'Hy4', 'Hy4 flash', 'DeepSeek-V4.1-Flash',
                     'GLM-5.4', 'GLM-5.3', 'GLM-5.3-Flash', 'GLM-5.2')
+# WorkBuddy 5.13 模型悬停子面板里的「思考强度」档位文案。
+WORKBUDDY_EFFORTS = ('低', '中', '高', '超高', '极致')
 EFFORT = re.compile(r'^(?:(?:推理|思考)强度|Reasoning effort|Thinking effort)\s*[:：]?\s*(.*)$', re.I)
-EFFORT_LEVELS = frozenset({'关', '关闭', '无', '低', '中', '高', '极高', '最高', '超高',
-                          'off', 'low', 'medium', 'high', 'max', 'xhigh', 'ultra'})
+EFFORT_LEVELS = frozenset({'关', '关闭', '无', '低', '中', '高', '极高', '最高', '超高', '最小', '最大', '极致',
+                          'off', 'low', 'medium', 'high', 'max', 'xhigh', 'ultra', 'minimal'})
 
 
 _INSTALLED_APPS = {}
@@ -365,8 +367,16 @@ class WindowsApp:
                 pass
             self._document_cache = None
         root = self.uia.ControlFromHandle(self.hwnd)
-        docs = self.find(root, lambda control: control.ControlTypeName == 'DocumentControl'
-                         and self.is_app_document(control))
+        def app_docs(node):
+            found = self.find(node, lambda control: control.ControlTypeName == 'DocumentControl'
+                              and self.is_app_document(control))
+            if not found:
+                # 5.13 的 DocumentControl 在渲染切换瞬间 Name 可能为空，唯一文档直接用。
+                any_docs = self.find(node, lambda control: control.ControlTypeName == 'DocumentControl')
+                if len(any_docs) == 1:
+                    found = any_docs
+            return found
+        docs = app_docs(root)
         if len(docs) != 1 and os.name == 'nt':
             # WorkBuddy 5.13（Electron）空闲一段时间后会让渲染进程的无障碍树休眠，
             # 顶层窗口只剩原生 Pane；显式发 WM_GETOBJECT(OBJID_CLIENT) 让渲染进程重建。
@@ -381,8 +391,7 @@ class WindowsApp:
                     send(self.hwnd, 0x003D, 0, -4, 0x0002, 1500, ctypes.byref(result))
                     time.sleep(0.12)
                     root = self.uia.ControlFromHandle(self.hwnd)
-                    docs = self.find(root, lambda control: control.ControlTypeName == 'DocumentControl'
-                                     and self.is_app_document(control))
+                    docs = app_docs(root)
                     if len(docs) == 1:
                         break
             except (AttributeError, OSError, COMError):
@@ -424,6 +433,14 @@ class WindowsApp:
 
     def await_document(self, timeout=15.0):
         """等客户端把页面渲染出来（刚启动/刚更新后的第一次调用）。"""
+        if self.label == APPS['workbuddy'][0]:
+            # 5.13 最小化或收进托盘后无障碍树会消失，轮到本轮时先还原并置前。
+            try:
+                from bridge.window_activation import activate
+                activate(self.hwnd)
+                time.sleep(0.3)
+            except (ImportError, OSError):
+                pass
         deadline = time.monotonic() + max(1.0, timeout)
         while True:
             try:
@@ -576,6 +593,7 @@ class WindowsApp:
         return current, {}
 
     def configure(self, key, task, model, effort):
+        target_model = model
         if model and key == 'workbuddy' and self.model_trigger(key, task).Name == 'Select model: ' + model:
             # 新任务默认已是目标模型时不必再开关菜单，少一次浮层操作更稳。
             model = ''
@@ -611,6 +629,10 @@ class WindowsApp:
             else:
                 raise AcpError(f'{self.label}未确认所选模型「{model}」。')
         if effort:
+            if key == 'workbuddy':
+                target = target_model or self.model_trigger(key, task).Name.removeprefix('Select model: ')
+                self.set_workbuddy_effort(target, effort)
+                return
             _, menu = self.open_model_menu(key, task)
             current, levels = self.reasoning_rows(menu)
             if effort == current:
@@ -1292,6 +1314,223 @@ class WorkBuddyWindow(WindowsApp):
         self._composer_cache = (matches[0][0], matches[0][1], doc_id)
         return matches[0]
 
+    # --- WorkBuddy 5.13 模型悬停子面板里的「思考强度」 ---
+
+    def _visible_snapshot(self):
+        out = {}
+        for control in self.controls(self.document(), depth=40, limit=2400, include_offscreen=True):
+            try:
+                if control.IsOffscreen:
+                    continue
+                rect = control.BoundingRectangle
+                if rect.right > rect.left and rect.bottom > rect.top:
+                    out[tuple(control.GetRuntimeId())] = control
+            except (COMError, OSError):
+                continue
+        return out
+
+    def _hover_control(self, control):
+        import win32api
+        rect = control.BoundingRectangle
+        x = (rect.left + rect.right) // 2
+        y = (rect.top + rect.bottom) // 2
+        win32api.SetCursorPos((x - 12, y))
+        time.sleep(0.04)
+        win32api.SetCursorPos((x - 4, y))
+        time.sleep(0.04)
+        win32api.SetCursorPos((x, y))
+
+    def _new_visible(self, before, predicate, timeout=1.8):
+        deadline = time.monotonic() + timeout
+        after = before
+        hits = []
+        while time.monotonic() < deadline:
+            after = self._visible_snapshot()
+            hits = [control for control_id, control in after.items()
+                    if control_id not in before and predicate(control)]
+            if hits:
+                return hits, after
+            time.sleep(0.12)
+        return hits, after
+
+    def _menu_control(self, label):
+        menus = self.find(self.document(), lambda item: item.ControlTypeName == 'MenuControl'
+                          and item.Name == label, include_offscreen=True)
+        return menus[0] if len(menus) == 1 else None
+
+    def _visible_model_item(self, label, model, timeout=2.5):
+        deadline = time.monotonic() + timeout
+        scrolled = False
+        while time.monotonic() < deadline:
+            menu = self._menu_control(label)
+            if menu is not None:
+                try:
+                    item = self.model_rows(menu, 'workbuddy', True).get(model)
+                except (COMError, OSError):
+                    item = None
+                if item is not None:
+                    try:
+                        rect = item.BoundingRectangle
+                        if not item.IsOffscreen and rect.right > rect.left and rect.bottom > rect.top:
+                            return item
+                        if not scrolled:
+                            scroll = item.GetPattern(self.uia.PatternId.ScrollItemPattern)
+                            if scroll is not None:
+                                scroll.ScrollIntoView()
+                                scrolled = True
+                                time.sleep(0.25)
+                                continue
+                    except (COMError, OSError):
+                        pass
+            time.sleep(0.1)
+        return None
+
+    def _hover_effort_row(self, model):
+        """假定菜单已展开；悬停 model 行并返回 (思考强度行, 悬停后的可见快照)。"""
+        import win32api
+        label = self.model_trigger('workbuddy', True).Name
+        item = self._visible_model_item(label, model)
+        if item is None:
+            raise AcpError(f'WorkBuddy未找到模型「{model}」。')
+        before = self._visible_snapshot()
+        rows, after = [], before
+        for attempt in range(2):
+            if attempt:
+                try:
+                    rect = item.BoundingRectangle
+                    win32api.SetCursorPos((max(0, rect.left - 24), (rect.top + rect.bottom) // 2))
+                    time.sleep(0.1)
+                except (COMError, OSError):
+                    pass
+            self._hover_control(item)
+            rows, after = self._new_visible(before, lambda c: c.ControlTypeName == 'TextControl' and c.Name == '思考强度',
+                                            timeout=2.2)
+            if rows:
+                break
+        if not rows:
+            raise AcpError(f'WorkBuddy的模型「{model}」未提供推理强度设置。')
+        # 子面板有展开动画，等布局稳定后重新取控件坐标。
+        time.sleep(0.35)
+        fresh = self._visible_snapshot()
+        row = next((control for control_id, control in fresh.items()
+                    if control_id not in before and control.ControlTypeName == 'TextControl'
+                    and control.Name == '思考强度'), rows[0])
+        return row, fresh
+
+    def _effort_value(self, snapshot, row):
+        try:
+            bounds = row.BoundingRectangle
+        except (COMError, OSError):
+            return ''
+        middle = (bounds.top + bounds.bottom) // 2
+        for control in snapshot.values():
+            try:
+                if control.ControlTypeName == 'TextControl' and control.Name in WORKBUDDY_EFFORTS:
+                    rect = control.BoundingRectangle
+                    center = (rect.top + rect.bottom) // 2
+                    if abs(center - middle) <= 12 and rect.left >= bounds.left:
+                        return control.Name
+            except (COMError, OSError):
+                continue
+        return ''
+
+    def _effort_options(self, row, before):
+        import win32api
+        hits = []
+        for _ in range(3):
+            self._hover_control(row)
+            hits, _ = self._new_visible(before, lambda c: c.ControlTypeName == 'TextControl' and c.Name in WORKBUDDY_EFFORTS,
+                                        timeout=2.2)
+            if hits:
+                break
+            try:
+                rect = row.BoundingRectangle
+                win32api.SetCursorPos((rect.left + 3, (rect.top + rect.bottom) // 2))
+                time.sleep(0.08)
+            except (COMError, OSError, NameError):
+                pass
+        if not hits:
+            return []
+        time.sleep(0.2)
+        after = self._visible_snapshot()
+        options = {}
+        for control_id, control in after.items():
+            if control_id in before:
+                continue
+            try:
+                if control.ControlTypeName == 'TextControl' and control.Name in WORKBUDDY_EFFORTS:
+                    options[control.Name] = control
+            except (COMError, OSError):
+                continue
+        return [options[name] for name in WORKBUDDY_EFFORTS if name in options]
+
+    def workbuddy_effort_options(self, model):
+        """读取模型当前思考强度与可选档位（自行开关菜单）。"""
+        import win32api
+        old = win32api.GetCursorPos()
+        try:
+            self.open_model_menu('workbuddy', True)
+            row, after = self._hover_effort_row(model)
+            current = self._effort_value(after, row)
+            before = self._visible_snapshot()
+            options = self._effort_options(row, before)
+            return current, [item.Name for item in options]
+        finally:
+            try:
+                self.close_options('workbuddy', True)
+            except (COMError, OSError):
+                pass
+            try:
+                win32api.SetCursorPos(old)
+            except Exception:
+                pass
+
+    def set_workbuddy_effort(self, model, effort):
+        import win32api
+        from bridge.window_activation import activate
+        old = win32api.GetCursorPos()
+        activate(self.hwnd)
+        time.sleep(0.25)
+        try:
+            self.open_model_menu('workbuddy', True)
+            row, after = self._hover_effort_row(model)
+            current = self._effort_value(after, row)
+            if current == effort:
+                return
+            before = self._visible_snapshot()
+            options = self._effort_options(row, before)
+            if not options:
+                raise AcpError(f'WorkBuddy的模型「{model}」未提供可选推理强度。')
+            choice = next((item for item in options if item.Name == effort), None)
+            if choice is None:
+                available = '、'.join(item.Name for item in options)
+                raise AcpError(f'WorkBuddy的模型「{model}」不支持推理强度「{effort}」，可选：{available}。')
+            rect = choice.BoundingRectangle
+            x, y = (rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2
+            win32api.SetCursorPos((x - 3, y))
+            time.sleep(0.05)
+            win32api.SetCursorPos((x, y))
+            time.sleep(0.05)
+            self.uia.Click(x, y, waitTime=0.15)
+            time.sleep(0.45)
+            # 重新打开菜单核对一次，避免把点击失败当成已设置。
+            self.close_options('workbuddy', True)
+            time.sleep(0.2)
+            self.open_model_menu('workbuddy', True)
+            row2, after2 = self._hover_effort_row(model)
+            verified = self._effort_value(after2, row2)
+            if verified != effort:
+                raise AcpError(f'WorkBuddy未确认推理强度「{effort}」。')
+        finally:
+            try:
+                self.close_options('workbuddy', True)
+            except (COMError, OSError):
+                pass
+            try:
+                win32api.SetCursorPos(old)
+            except Exception:
+                pass
+
     def open_new(self, doc, task, owns_draft=lambda _: False):
         try:
             editor, _ = self.composer(doc)
@@ -1425,7 +1664,15 @@ class DesktopApp:
                                            else max((name for name in models if label.startswith(name + ' ')),
                                                     key=len, default=''))
                 if not selected or selected == options['currentModel']:
-                    current, levels = panel.reasoning_rows(menu)
+                    if self.key == 'workbuddy' and isinstance(panel, WorkBuddyWindow) and options['currentModel']:
+                        panel.close_options(self.key, True)
+                        time.sleep(0.25)
+                        try:
+                            current, levels = panel.workbuddy_effort_options(options['currentModel'])
+                        except (AcpError, COMError, OSError):
+                            current, levels = '', []
+                    else:
+                        current, levels = panel.reasoning_rows(menu)
                     options['currentReasoning'] = current
                     options['reasoning'] = [{'id': name, 'name': name} for name in levels]
                 if not options['reasoning']:

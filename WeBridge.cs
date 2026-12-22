@@ -487,7 +487,7 @@ internal sealed partial class WorkspaceWindow : Window
     {
         if (currentPage == "persona" && !ConfirmDiscardPersona()) return;
         if (guiding && key != "engine" && key != "wechat") EndGuide();
-        guideContacts = guideOwner = guideResult = guideConnection = guideConnected = null;
+        guideConnection = guideConnected = null;
         personaDraftDirty = null;
         currentPage = key;
         pageTitle.Text = pages[key][0];
@@ -917,7 +917,9 @@ internal sealed partial class WorkspaceWindow : Window
             ContactName(row).IndexOf(term, StringComparison.CurrentCultureIgnoreCase) >= 0).Take(250))
         {
             string id = Text(entry, "wxid");
-            var item = new ComboBoxItem { Content = (id.EndsWith("@chatroom") ? "群聊  ·  " : "私聊  ·  ") + ContactName(entry), Tag = id };
+            string label = guiding ? ContactName(entry) + "  ·  " + id
+                : (id.EndsWith("@chatroom") ? "群聊  ·  " : "私聊  ·  ") + ContactName(entry);
+            var item = new ComboBoxItem { Content = label, Tag = id };
             contactPicker.Items.Add(item);
             if (selected == id) contactPicker.SelectedItem = item;
         }
@@ -956,7 +958,7 @@ internal sealed partial class WorkspaceWindow : Window
         foreach (var contact in contacts.Where(row =>
         {
             string id = Text(row, "wxid");
-            return (!guiding || id == guidedChat) && SelectedAccountId.Length > 0 && id.Length > 0 && id != SelectedAccountId && id != "filehelper" &&
+            return SelectedAccountId.Length > 0 && id.Length > 0 && id != SelectedAccountId && id != "filehelper" &&
                 !id.EndsWith("@chatroom") && !Object.Equals(Value(row, "isGroup"), true) &&
                 ContactName(row).IndexOf(query, StringComparison.CurrentCultureIgnoreCase) >= 0;
         }).Take(250))
@@ -967,6 +969,22 @@ internal sealed partial class WorkspaceWindow : Window
             if (identifier == id) approvalPicker.SelectedItem = item;
         }
         approvalPicker.IsEnabled = approvalPicker.Items.Count > 0;
+    }
+
+    private bool SaveOwnerContact(string account, string id, string name, List<Dictionary<string, object>> routes = null)
+    {
+        if (account.Length == 0 || account != SelectedAccountId || String.IsNullOrWhiteSpace(id) ||
+            id == account || id == "filehelper" || id.EndsWith("@chatroom")) return false;
+        var before = new Dictionary<string, object>(settings);
+        var approvals = new Dictionary<string, object>(ApprovalContacts());
+        approvals[account] = Record("id", id, "name", name, "account", account);
+        settings["approvalContacts"] = approvals;
+        settings["ownerContactId"] = id;
+        if (routes != null) settings["routes"] = routes;
+        if (Save()) return true;
+        settings.Clear();
+        foreach (var pair in before) settings[pair.Key] = pair.Value;
+        return false;
     }
 
     private UIElement ApprovalCard()
@@ -985,11 +1003,7 @@ internal sealed partial class WorkspaceWindow : Window
         {
             var item = approvalPicker.SelectedItem as ComboBoxItem;
             if (item == null || SelectedAccountId.Length == 0) { Log("请在已选账号下选择一个私聊联系人。"); return; }
-            var approvals = ApprovalContacts();
-            approvals[SelectedAccountId] = Record("id", item.Tag, "name", item.Content, "account", SelectedAccountId);
-            settings["approvalContacts"] = approvals;
-            settings["ownerContactId"] = item.Tag as string;
-            if (Save()) Navigate("wechat");
+            if (SaveOwnerContact(SelectedAccountId, item.Tag as string, Convert.ToString(item.Content))) Navigate("wechat");
         }, "AccentAction"), Action("解除绑定", delegate
         {
             var approvals = ApprovalContacts();
@@ -1104,30 +1118,20 @@ internal sealed partial class WorkspaceWindow : Window
         bridgeStart = Action("启动桥接", Attach, "AccentAction");
         bridgeStop = Action("停止桥接", delegate { BridgeCommand("detach"); });
         bridgeRestart = Action("重启桥接", delegate { BridgeCommand("restart_bridge"); });
-        if (guiding)
-        {
-            page = Column();
-            var connection = Column(AccountCard());
-            if (SelectedAccount.Length > 0) connection.Children.Add(Card(Column(bridgeValue, Gap(10), Row(bridgeStart))));
-            guideConnection = connection;
-            page.Children.Add(guideConnection);
-        }
-        else
-        {
-            page.Children.Add(AccountCard());
-            page.Children.Add(Card(Column(Label("桥接状态", 12, true, "#52686B"), Gap(4), bridgeValue, Gap(10), Row(bridgeStart, bridgeStop, bridgeRestart))));
-        }
-        var controls = Column(Label(guiding ? "接入一个私聊" : "接入一个聊天", 16, true), Gap(5),
-            Label(guiding ? "接入后将自动回复这位好友。找不到人时，先在微信打开和对方的聊天。" : "候选来自所选账号的微信聊天列表。", 12, false, "#52686B"), Gap(10));
+        if (guiding) return GuideWechatPage();
+        page.Children.Add(AccountCard());
+        page.Children.Add(Card(Column(Label("桥接状态", 12, true, "#52686B"), Gap(4), bridgeValue, Gap(10), Row(bridgeStart, bridgeStop, bridgeRestart))));
+        var controls = Column(Label("接入一个聊天", 16, true), Gap(5),
+            Label("候选来自所选账号的微信聊天列表。", 12, false, "#52686B"), Gap(10));
         contactSearch = Editor("", false);
         contactPicker = new ComboBox();
-        Field(controls, guiding ? "搜索好友的昵称或备注" : "搜索联系人或群名", contactSearch);
+        Field(controls, "搜索联系人或群名", contactSearch);
         Field(controls, "选择聊天", contactPicker);
         contactSearch.TextChanged += delegate { FilterContacts(); };
         var groupMode = new ComboBox { ItemsSource = new[] { "被 @ 时回复", "收到消息就回复" }, SelectedIndex = 0 };
-        if (!guiding) Field(controls, "群聊回复方式", groupMode);
+        Field(controls, "群聊回复方式", groupMode);
         var newCapability = Record("capability", "chat");
-        if (!guiding) controls.Children.Add(CapabilityOptions(newCapability, false));
+        controls.Children.Add(CapabilityOptions(newCapability, false));
         var selectionHint = Label("", 12, false, "#9C4542");
         var action = Action("接入聊天", delegate
         {
@@ -1138,14 +1142,7 @@ internal sealed partial class WorkspaceWindow : Window
             var contact = contacts.FirstOrDefault(row => Text(row, "wxid") == id);
             var rows = Routes();
             var existing = rows.FirstOrDefault(row => Text(row, "id") == id && Text(row, "account", account) == account);
-            if (guiding && (contact == null || !IsGuideContact(contact) || bridgeState != "running")) return;
-            if (existing != null)
-            {
-                if (!guiding) Log("该聊天已接入，请在下方「已接入」中调整权限或恢复。");
-                else if (Object.Equals(Value(existing, "enabled"), false)) selectionHint.Text = "这条私聊已暂停。请退出引导，在「已接入」中点「恢复」。";
-                else { guidedAccount = SelectedAccount; guidedChat = id; Navigate("wechat"); }
-                return;
-            }
+            if (existing != null) { Log("该聊天已接入，请在下方「已接入」中调整权限或恢复。"); return; }
             rows.Add(Record("id", id, "name", ContactName(contact), "account", account, "enabled", true,
                             "capability", Text(newCapability, "capability"),
                             "mode", id.EndsWith("@chatroom") && groupMode.SelectedIndex == 0 ? "at" : "auto"));
@@ -1153,7 +1150,6 @@ internal sealed partial class WorkspaceWindow : Window
             settings["routes"] = rows;
             if (Save())
             {
-                if (guiding) { guidedAccount = SelectedAccount; guidedChat = id; }
                 Log("已接入「" + ContactName(contact) + "」。");
                 Navigate("wechat");
             }
@@ -1164,18 +1160,7 @@ internal sealed partial class WorkspaceWindow : Window
             }
         }, "AccentAction");
         controls.Children.Add(action);
-        if (guiding)
-        {
-            action.IsEnabled = false;
-            contactPicker.SelectionChanged += delegate {
-                action.IsEnabled = contactPicker.SelectedItem != null;
-                selectionHint.Text = "";
-            };
-            controls.Children.Add(selectionHint);
-            AddGuideChat(page, controls);
-            FilterContacts();
-            return page;
-        }
+        controls.Children.Add(selectionHint);
         var sections = new Grid();
         sections.ColumnDefinitions.Add(new ColumnDefinition());
         sections.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });

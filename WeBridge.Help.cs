@@ -345,13 +345,13 @@ internal sealed partial class WorkspaceWindow
             "确认已经选中账号并启动桥接。候选来自当前账号的聊天列表。先在微信里打开该聊天，回到「接入一个聊天」，用备注或群名的一小段搜索，再展开「选择聊天」。列表仍未更新时，等当前任务完成后重启桥接。",
             "搜索不到 没有联系人 名单 空白 群名 下拉框" },
         new[] { "私聊发来消息，为什么没有回复？",
-            "在「已接入」找到正确联系人，若显示已暂停就点「恢复」。请对方从另一个账号发一条新消息。在「发送任务」点「刷新」，没任务先查接入账号和触发条件，有任务则展开「处理过程与耗时」。WorkBuddy 仅支持主人私聊和本机试聊。",
+            "在「已接入」找到正确联系人，若显示已暂停就点「恢复」。请对方从另一个账号发一条新消息。在「发送任务」点「刷新」，没任务先查接入账号和触发条件，有任务则展开「处理过程与耗时」。",
             "不理我 不回复 没回复 收不到 监听 没反应 自动回复" },
         new[] { "助手名字填微信昵称还是微信号？群名要改吗？",
             "请填电脑上负责回复的微信昵称，别填主人昵称、微信号或 wxid。选了大肥鱼也可以改名，预设风格不变。如果群还叫「群聊」，在微信打开群右上角「… → 群聊名称」改成好搜索的名字，再回到 WeBridge 核对。群名和助手名字是两个设置。",
             "默认群名 未命名 名字 昵称 微信 ID 大肥鱼 人设" },
         new[] { "群聊没 @ 也回复，或真的 @ 了却没反应？",
-            "到「已接入」找到该群，确认选择「被 @ 时回复」。请从微信列表点选桥接账号，一条消息内同时写上问题。单独 @ 后同一人的下一句也可能触发。群内发言人共用会话，补录、记录和文件归档本身不会触发回复。WorkBuddy 不接普通群聊。",
+            "到「已接入」找到该群，确认选择「被 @ 时回复」。请从微信列表点选桥接账号，一条消息内同时写上问题。单独 @ 后同一人的下一句也可能触发。群内发言人共用会话，补录、记录和文件归档本身不会触发回复。",
             "群聊 乱回 抢答 艾特 @ 触发 回复方式" },
         new[] { "模型已有回答，微信为什么还没发出去？",
             "先查看「发送任务」。「已生成 · 待发送」说明模型已完成，仍要等待微信投递。展开聊天，保留自己的草稿并移到安全位置，核对账号和 UIA。等待期间不要操作鼠标或剪贴板。若没有新任务，先回「本机试聊」确认客户端的回答能被 WeBridge 读回。",
@@ -369,10 +369,10 @@ internal sealed partial class WorkspaceWindow
             "展开客户端，关闭遮挡的弹窗，确认侧栏和输入框可见。先保存自己写的内容，再留一个空白输入框。程序只会尝试清理与上次失败记录完全匹配的草稿。客户端提交期间不要复制、打字或切换任务。出现拒绝访问时检查两边权限是否一致。",
             "卡死 无法输入 最小化 拒绝访问 桌面 剪贴板" },
         new[] { "WorkBuddy 本机能用，接到微信却不提交？",
-            "当前只向 WorkBuddy 提交本机试聊和主人私聊。检查「已接入」中有本人的私聊，「主人与微信审批」也绑定了同一人。普通私聊和群聊无法核验受限权限，不能靠打开附件权限解决。不要为此把其他人绑定成主人。",
+            "普通私聊和群聊用免费快速问答。展开 WorkBuddy 的新建任务，取消分组、专家和附件，检查输入框是否提示「快速问答模式不消耗积分」。无法核验时会停止，不会转交自主工作。不要把其他人绑定成主人。",
             "WorkBody Work Buddy 主人 权限 受限" },
         new[] { "PDF、Word、APK 或 ZIP 附件读不到怎么办？",
-            "先确认微信已接收完整文件，聊天中可见文件气泡。普通会话在「已接入」勾选「处理附件 · 读取与回传」。由同一个人在同一聊天发送原文件和具体问题。扫描件可能没有文字层，加密文件和超出读取范围的内容可能无法预览。APK、ZIP 只读查看目录和部分文本。",
+            "先确认微信已接收完整文件，聊天中可见文件气泡。普通会话在「已接入」选「助手模式」，勾选「处理附件 · 读取与回传」。由同一个人在同一聊天发送原文件和具体问题。扫描件可能没有文字层，加密文件和超出读取范围的内容可能无法预览。APK、ZIP 只读查看目录和部分文本。",
             "DOC DOCX 文件看不了 文档 压缩包 识图 收不到附件" },
         new[] { "已经生成文件，微信只回了文字？",
             "在同一条聊天明确写出需要的格式和动作，例如「把修改后的 Word 发给我」。回传需要能确认文件属于本轮。存在多个候选、成果不完整或不能确认来源时，请看「发送任务」的说明。如果要的是输入原件，请说「把这个文件原样发给我」。",
@@ -384,7 +384,7 @@ internal sealed partial class WorkspaceWindow
             "先展开「发送任务 → 处理过程与耗时」。同一人连发默认等待 1500 毫秒合并，可在「微信桥接 → 回复偏好」缩短后保存。推理慢时试较低档位。若上一轮还在调用工具或等待主人审批，请先处理上一轮。",
             "延迟 排队 合并 高推理 超时" },
         new[] { "为什么切换引擎后还是不能联网或查电脑文件？",
-            "引擎切换不修改每条聊天的权限。普通聊天的联网搜索选项适用于 DSH 和豆包，豆包还受客户端模式影响。检索资料库需要 DSH 或 Codex，并单独授权专用文件夹。不要用整个磁盘或个人目录当资料库。",
+            "引擎切换不修改每条聊天的权限。普通聊天的联网搜索选项适用于 DSH 和豆包，豆包还受客户端模式影响。四个引擎都需要单独授权专用文件夹才能查资料库。不要用整个磁盘或个人目录当资料库。",
             "搜索工具 授权 资料库 权限" },
         new[] { "担心封号、发错消息或收到可疑审批怎么办？",
             "立即在工作台点「停止桥接」，检查微信已发内容和未发草稿。不要同意来源不明的申请。核对主人、工作区和已接入聊天，撤销不必要的权限。遇到平台警告请按微信官方提示处理。顶部「使用教程」可重看免责声明。",
@@ -570,19 +570,19 @@ internal sealed partial class WorkspaceWindow
             presets.SelectedIndex = 0;
             click("沿用并继续");
             if (guideStep != GuideStep.Chat || settings.ContainsKey("persona")) throw new InvalidDataException("人设预览异常。");
-            if (engine == "workbuddy")
-            {
-                if (contactPicker != null) throw new InvalidDataException("不应启用未适配的群聊。");
-                click("完成设置");
-            }
-            else
-            {
-                if (contactPicker.Items.Count != 1 || HelpControls<CheckBox>(viewport).Any(c => c.IsChecked == true))
-                    throw new InvalidDataException("可接入的群聊或默认权限异常。");
-                click("聊天权限");
-                click("以后调整");
-                click("暂不添加");
-            }
+            if (contactPicker.Items.Count != 1 || HelpControls<CheckBox>(viewport).Any(c => c.IsChecked == true))
+                throw new InvalidDataException("可接入的群聊或默认权限异常。");
+            click("聊天权限");
+            var access = HelpControls<ComboBox>(viewport).Single(c => c.Items.Contains("助手模式 · Agent"));
+            contactPicker.SelectedIndex = 0;
+            access.SelectedIndex = 1;
+            if (!HelpControls<CheckBox>(viewport).Any(c => c.IsChecked == true))
+                throw new InvalidDataException("助手权限未生效。");
+            contactPicker.SelectedIndex = -1;
+            if (access.SelectedIndex != 0 || HelpControls<CheckBox>(viewport).Any(c => c.IsChecked == true))
+                throw new InvalidDataException("更换聊天后未重置助手权限。");
+            click("以后调整");
+            click("暂不添加");
             if (guideStep != GuideStep.Finish || Routes().Count != 1) throw new InvalidDataException("跳过时改变了接入设置。");
             settings.Remove("approvalContact");
             settings.Remove("routes");

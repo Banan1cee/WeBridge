@@ -223,19 +223,13 @@ internal sealed partial class WorkspaceWindow
 
     private UIElement ChatExample(string engine, bool group, bool at)
     {
-        if (engine == "workbuddy") return Example("当前可用范围",new[] { "主人私聊","群聊" },
-            new[] { "从另一个已绑定的微信号给小号发消息。", "WeBridge 暂时无法核验 WorkBuddy 普通会话的权限范围，群聊无需重复试发。" },
-            delegate(int tab) { return ExampleWindow("WeBridge   /   WorkBuddy",Column(
-                Sketch(Label("主人私聊、本机试聊    可用",13,true),"#E2F2EB",tab == 0),Gap(12),
-                Sketch(Label("群聊、普通私聊    暂未适配",13,true),"#FFFFFF",tab == 1))); });
-        bool library = engine != "doubao";
+
         return Example(group ? "群聊回复" : "好友私聊",new[] { "触发方式","聊天权限","以后调整" },
             new[] { at ? "请用微信的 @ 功能选中小号。主人在群里发言，也只使用这个群的权限。" :
                     group ? "现在选了「收到消息就回复」。即使没有 @，也可能触发回复。" : "好友不用 @。每条私聊和每个群各自保存对话。",
-                "勾选「处理附件」后才能处理这段聊天里的文件。" + (engine == "codex" ? "Codex 的普通会话不开放联网搜索。" :
-                    engine == "doubao" ? "豆包能否搜索还取决于客户端模式。" : "勾选「联网搜索」可让 DSH 查公开资料。"),
-                library ? "需要查本机资料时，只授权专用文件夹。确认授权会开启该聊天的资料库检索。" :
-                    "可在「微信桥接 → 已接入」随时调整权限或暂停这段聊天。" },
+                engine == "workbuddy" ? "选择助手模式，WeBridge 可读取授权文档并回传。WorkBuddy 需支持免费快速问答，图片只提取文字。" :
+                    "助手模式默认开启处理附件。群里的主人和其他成员一样，只能用本群获准的工具。",
+                "需要检索资料时，在已接入里单独授权一个文件夹。随时可切回聊天模式或暂停回复。" },
             delegate(int tab) {
                 string chat = group ? "周末小队" : "小林";
                 if (tab == 0) return ExampleWindow("电脑微信   /   " + chat,Column(
@@ -243,12 +237,12 @@ internal sealed partial class WorkspaceWindow
                     Gap(10),at ? (UIElement)Balloon("@回复小号  帮我列个清单",false,true) : Gap(2),
                     Gap(10),Balloon(at ? "水、防晒霜，还有充电宝。" : "大家觉得九点怎么样？",true)));
                 if (tab == 1) return ExampleWindow("WeBridge   /   聊天权限",Column(
-                    Sketch(Label("默认    聊天与看图",13,true),"#E2F2EB",true),Gap(12),
-                    Label("□  处理附件 · 读取与回传",13),Gap(10),
-                    Label(engine == "codex" ? "资料库需要单独授权文件夹" : "□  联网搜索 · DSH / 豆包",13)));
+                    Sketch(Label("聊天模式    默认",13,true),"#E2F2EB",true),Gap(12),
+                    Label("助手模式 · Agent",13,true),Gap(10),
+                    Label("☑  处理附件 · 读取与回传",13)));
                 return ExampleWindow("WeBridge   /   微信桥接",Column(Label("已接入",15,true),Gap(10),
                     Sketch(Column(Label(chat,14,true),Gap(5),HelpText(at ? "被 @ 时回复" : "收到消息就回复"),
-                        Gap(10),Label(library ? "设置资料库     暂停     记录" : "暂停     记录",12,true,"#0F665C")),"#FBFDFC",true)));
+                        Gap(10),Label("设置资料库     暂停     记录",12,true,"#0F665C")),"#FBFDFC",true)));
             });
     }
 }

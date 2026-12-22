@@ -1246,7 +1246,12 @@ internal sealed partial class WorkspaceWindow : Window
         var groupMode = new ComboBox { ItemsSource = new[] { "被 @ 时回复", "收到消息就回复" }, SelectedIndex = 0 };
         Field(controls, "群聊回复方式", groupMode);
         var newCapability = Record("capability", "chat");
-        controls.Children.Add(CapabilityOptions(newCapability, false));
+        var access = CapabilityOptions(newCapability, false);
+        controls.Children.Add(access);
+        contactPicker.SelectionChanged += delegate {
+            HelpControls<ComboBox>(access).Single().SelectedIndex = 0;
+            groupMode.SelectedIndex = 0;
+        };
         var selectionHint = Label("", 12, false, "#9C4542");
         var action = Action("接入聊天", delegate
         {
@@ -1273,7 +1278,8 @@ internal sealed partial class WorkspaceWindow : Window
             Gap(8), patToggle, momentsToggle,
             Label("本人账号使用右侧设置的微信授权接收人。发布结果会在微信和诊断页显示。", 12, false, "#52686B"))));
         FilterContacts();
-        var entries = Column(Label("已接入", 16, true), Gap(10));
+        var entries = Column(Label("已接入", 16, true), Gap(5),
+            HelpText("聊天模式用于日常问答。助手模式按授权处理文件和资料。主人模式只给已绑定的本人私聊，群里的主人也沿用群权限。"), Gap(10));
         var configured = AccountRoutes();
         if (configured.Count == 0) entries.Children.Add(Label("还没有接入的聊天。", 13, false, "#52686B"));
         foreach (var route in configured)
@@ -1317,7 +1323,7 @@ internal sealed partial class WorkspaceWindow : Window
                 };
                 information.Children.Add(replyMode);
             }
-            information.Children.Add(isOwner ? (UIElement)Label("主人私聊 · 已含附件权限，搜索跟随引擎", 12, true, "#0F665C") : CapabilityOptions(captured, true));
+            information.Children.Add(isOwner ? (UIElement)Label("主人模式 · 仅限绑定私聊，工具跟随引擎设置", 12, true, "#0F665C") : CapabilityOptions(captured, true));
             var options = new WrapPanel { Margin = new Thickness(0, 7, 0, 0) };
             Action<string, string> directory = delegate(string key, string label)
             {
@@ -1333,7 +1339,7 @@ internal sealed partial class WorkspaceWindow : Window
                         if (String.Equals(Path.GetPathRoot(picker.SelectedPath), picker.SelectedPath, StringComparison.OrdinalIgnoreCase))
                         { MessageBox.Show(this, "请选择专用子文件夹。"); return; }
                         if (key == "libraryFolder" && MessageBox.Show(this,
-                            "允许「" + name + "」搜索并请求发送此目录下的普通文档和图片？请确认这里没有私密文件。\n" +
+                            "允许「" + name + "」以助手权限检索并请求发送此目录下的普通文档和图片？请确认这里没有私密文件。\n" +
                             picker.SelectedPath, "授权资料库", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
                         captured[key] = picker.SelectedPath;
                         if (key == "libraryFolder" && !isOwner) SetFeature(captured, "library", true);
@@ -1390,24 +1396,54 @@ internal sealed partial class WorkspaceWindow : Window
         row["capability"] = current.Length == 0 ? "chat" : current;
     }
 
-    private StackPanel CapabilityOptions(Dictionary<string, object> row, bool existing, bool currentEngineOnly = false)
+    private StackPanel CapabilityOptions(Dictionary<string, object> row, bool existing)
     {
-        var panel = Column(Gap(5), Label("默认聊天与看图 · 可多选", 12, false, "#52686B"), Gap(6));
-        Action<string, string> add = delegate(string key, string label)
-        {
-            var box = Toggle(label, Text(row, "capability").Split('+').Contains(key));
-            if (key == "research")
-                box.ToolTip = "DSH 开放搜索工具。豆包按提示使用客户端已有的搜索功能，实际可用性取决于当前模式。此项不授予文件权限。";
+        string engine = Text(settings, "engine");
+        var tier = new ComboBox { ItemsSource = new[] { "聊天模式", "助手模式 · Agent" } };
+        var details = HelpText("");
+        var tools = Column();
+        var panel = Column(Gap(5), Label("会话权限", 12, true, "#52686B"), Gap(5), tier, Gap(5), details, tools);
+        var options = new Dictionary<string, CheckBox>();
+        bool updating = false;
+        Action refresh = delegate {
+            updating = true;
+            var keys = Text(row, "capability").Split('+');
+            bool assistant = keys.Any(k => k == "attachments" || k == "research" || k == "library");
+            tier.SelectedIndex = assistant ? 1 : 0;
+            tools.Visibility = assistant ? Visibility.Visible : Visibility.Collapsed;
+            foreach (var pair in options) pair.Value.IsChecked = keys.Contains(pair.Key);
+            details.Text = assistant ? "只用下方授权的工具，成果回到原聊天。"
+                : engine == "workbuddy" ? "快速问答，图片只识别文字。不开文件工具。" : "可聊天、看图，不开放文件工具。";
+            if (assistant && engine == "workbuddy") details.Text += " 通过快速问答处理文档和图片文字。";
+            if (assistant && keys.Contains("research") && engine != "deepseek" && engine != "doubao")
+                details.Text += " 联网选项已保留，当前引擎不启用。";
+            updating = false;
+        };
+        Action<string> apply = delegate(string previous) {
+            if (existing && !Save()) row["capability"] = previous;
+            refresh();
+        };
+        tier.SelectionChanged += delegate {
+            if (updating) return;
+            string previous = Text(row,"capability","chat");
+            row["capability"] = tier.SelectedIndex == 1 ? "attachments" : "chat";
+            apply(previous);
+        };
+        Action<string, string> add = delegate(string key, string label) {
+            var box = Toggle(label, false);
+            options[key] = box;
             box.Click += delegate {
+                string previous = Text(row,"capability","chat");
                 SetFeature(row, key, box.IsChecked == true);
-                if (existing) Save();
+                apply(previous);
             };
-            panel.Children.Add(box);
+            tools.Children.Add(box);
         };
         add("attachments", "处理附件 · 读取与回传");
-        if (!currentEngineOnly || Text(settings,"engine") == "deepseek" || Text(settings,"engine") == "doubao")
+        if (engine == "deepseek" || engine == "doubao" || Text(row,"capability").Split('+').Contains("research"))
             add("research", "联网搜索 · DSH / 豆包");
-        if (Text(row, "libraryFolder").Length > 0) add("library", "检索资料库 · DSH / Codex");
+        if (Text(row, "libraryFolder").Length > 0) add("library", "检索与回传授权资料");
+        refresh();
         return panel;
     }
 
@@ -1768,7 +1804,7 @@ internal sealed partial class WorkspaceWindow : Window
             advancedCard.Visibility = EditingDesktopApp ? Visibility.Collapsed : Visibility.Visible;
             appHint.Visibility = EditingDesktopApp ? Visibility.Visible : Visibility.Collapsed;
             appHint.Text = Selected(enginePicker) == "doubao" ? "对话和文件任务可分别选择豆包模式。工作区用于微信附件和成果，豆包项目在客户端内管理。"
-                : "主人私聊和本机试聊可使用 WorkBuddy 工作任务。其他会话需要客户端支持可核验的受限权限。";
+                : "群聊和好友使用快速问答，助手工具由 WeBridge 执行。主人私聊和本机试聊使用工作任务。";
         };
         fillPath();
         updateVisibility();

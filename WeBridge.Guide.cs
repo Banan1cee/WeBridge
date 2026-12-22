@@ -145,7 +145,7 @@ internal sealed partial class WorkspaceWindow
                 case "workbuddy":
                     app = "WorkBuddy"; url = "https://www.workbuddy.cn/";
                     create = "点左侧「新建任务」";
-                    step = "展开最近任务列表。需要指定工作目录时，选择单独的空文件夹。";
+                    step = "展开最近任务列表。接入群聊或好友时请留空分组，确认有带「免费」的快速问答。";
                     finish = "任务输入框空白、没有任务正在生成时，保持窗口展开，切回 WeBridge。";
                     break;
                 default:
@@ -165,7 +165,7 @@ internal sealed partial class WorkspaceWindow
             download.ToolTip = url;
             advice.Child = Column(QuickStep("1", "安装并登录 " + app, "打开 Windows 客户端，按提示登录。点任务栏里的应用图标，把窗口切到最前面。"),
                 download, Gap(10), QuickStep("2", create, step), Gap(14), QuickStep("3", "找到空白输入框", finish));
-            effect.Text = engine == "workbuddy" ? "WeBridge 目前只将主人私聊和本机试聊提交给 WorkBuddy。已有群设置会保留。"
+            effect.Text = engine == "workbuddy" ? "群聊和好友用快速问答，助手工具由 WeBridge 执行。只有主人私聊和本机试聊走工作任务。"
                 : "保存后，所有已接入聊天都用这个引擎，各聊天的权限保持不变。";
             preview.Child = EngineExample(engine, app);
         };
@@ -379,12 +379,7 @@ internal sealed partial class WorkspaceWindow
     private UIElement GuideChatPage()
     {
         string engine = Text(settings,"engine");
-        if (engine == "workbuddy")
-            return WithLiveAccount(GuideColumns(GuideCard(Column(Label("继续用主人私聊",19,true),Gap(12),
-                HelpText("WeBridge 暂未适配 WorkBuddy 的群聊和普通好友权限。现有群设置会保留，这个引擎下群消息不会提交给 WorkBuddy。"),
-                Gap(14), HelpText("先用日常号私聊小号，或在工作台试聊。想接群时，回到第一步换引擎，保存后所有聊天都会使用新引擎。"),
-                Gap(16),Flow(Action("完成设置",delegate { GuideTo(GuideStep.Finish); },"AccentAction"),
-                    Action("返回选择 AI",delegate { GuideTo(GuideStep.Engine); })))), ChatExample(engine,true,true)));
+
         string account = SelectedAccountId;
         var form = Column(Label("还要回复哪个聊天？",18,true),Gap(6),
             HelpText("先让小号加入群，或与好友聊一句。对照群名和标识选择，接入后就会按规则回复。"), Gap(10));
@@ -399,7 +394,7 @@ internal sealed partial class WorkspaceWindow
         Field(groupForm,"群聊回复方式",mode);
         form.Children.Add(groupForm);
         var options = Record("capability","chat");
-        var capabilities = CapabilityOptions(options,false, true);
+        var capabilities = CapabilityOptions(options,false);
         var description = HelpText("");
         var error = Label("",12,false,"#9C4542");
         var preview = new Border();
@@ -437,8 +432,7 @@ internal sealed partial class WorkspaceWindow
         contactSearch.TextChanged += delegate { FilterContacts(); };
         contactPicker.SelectionChanged += delegate {
             // Never transfer extra permissions or automatic group replies to another selection.
-            foreach (var box in HelpControls<CheckBox>(capabilities)) box.IsChecked = false;
-            options["capability"] = "chat";
+            HelpControls<ComboBox>(capabilities).Single().SelectedIndex = 0;
             mode.SelectedIndex = 0;
             refresh();
         };
@@ -454,8 +448,7 @@ internal sealed partial class WorkspaceWindow
     {
         var owner = CurrentApprover();
         string nickname = Text(Persona(),"name","小澄"), style = PersonaTitle(Persona());
-        var last = Text(settings,"engine") == "workbuddy" ? null :
-            AccountRoutes().FirstOrDefault(row => Text(row,"id") == lastGuideChat);
+        var last = AccountRoutes().FirstOrDefault(row => Text(row,"id") == lastGuideChat);
         var list = Column(Label("设置已保存",21,true),Gap(18),
             QuickStep("1","当前引擎",EngineLabel(Text(settings,"engine"))), Gap(14),
             QuickStep("2","主人私聊",Text(owner,"name") + "  ·  " + Text(owner,"id")), Gap(14),
@@ -465,7 +458,7 @@ internal sealed partial class WorkspaceWindow
                 (Text(last,"mode") == "at" ? "  ·  被 @ 时回复" : "  ·  收到消息就回复"))));
         list.Children.Add(Gap(18));
         var actions = Flow(Action("完成引导",delegate { Navigate("home"); },"AccentAction"));
-        if (Text(settings,"engine") != "workbuddy") actions.Children.Add(Action("再加一个聊天",delegate { GuideTo(GuideStep.Chat); }));
+        actions.Children.Add(Action("再加一个聊天",delegate { GuideTo(GuideStep.Chat); }));
         list.Children.Add(actions);
         bool group = last != null && Text(last,"id").EndsWith("@chatroom");
         return GuideColumns(GuideCard(list),Column(GuideCard(Column(Label("发一条新消息试试",18,true),Gap(8),

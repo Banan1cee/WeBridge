@@ -16,6 +16,7 @@ import time
 from acp_client import AcpError, SessionResumeError, TurnInterrupted
 from attachments import bounded_file, copy_attachment, make_directory, validate_document
 from file_requests import PHOTO_EDIT, SEND, STOP, FORMAT
+from scoped_agent import access_level
 from wechat_tools import features, handle as wechat_tool
 
 if os.name == 'nt':
@@ -1380,6 +1381,109 @@ class WorkBuddyAccessError(AcpError):
 class WorkBuddyWindow(WindowsApp):
     # 超过约 3 千字的单次粘贴会被折叠成摘要块，按片粘。
     paste_limit = 2500
+    quick_hint = '快速问答模式不消耗积分，可解答简单问题但不支持复杂任务'
+    work_hint = '今天帮你做些什么？@ 添加上下文，/调用技能与指令'
+
+    def quick_controls(self, scope):
+        return self.find(scope, lambda c: c.ControlTypeName in ('ButtonControl', 'ComboBoxControl', 'RadioButtonControl')
+                         and re.fullmatch(r'(?:模式[：: ]*)?快速问答(?:\s*免费)?', c.Name or ''), depth=8)
+
+    def restore_quick_session(self, record, owns_draft):
+        if not record or record.get('task') is not False:
+            return None
+        # Quick chats are not WorkBuddy project tasks. The displayed previous
+        # request/result token, never a matching tab title alone, binds the turn.
+        restored = super().restore_session(record, owns_draft)
+        if restored:
+            self.verify_quick_chat()
+        return restored
+
+    def verify_quick_chat(self):
+        """Ask and Quick can have the same translated label. Require the Quick-only
+        editor hint, never a matching phrase in a transcript or in the draft."""
+        doc = self.document()
+        self._composer_cache = None
+        editor, scope = self.composer(doc)
+        identity = (tuple(editor.GetRuntimeId()), tuple(scope.GetRuntimeId()))
+        if not all(identity):
+            raise AcpError('WorkBuddy 无法核验快速问答输入框。')
+        labels = {editor.Name, editor.HelpText}
+        aria = (editor.AriaProperties or '').split(';')
+        labels.update(entry.partition('=')[2] for entry in aria if entry.startswith('placeholder='))
+        draft = self.editor_text(editor)
+        if not draft:
+            labels.update(c.Name for c in self.find(editor, lambda c: c.ControlTypeName == 'TextControl', depth=4))
+        if self.work_hint in labels or self.find(scope, lambda c: c.ControlTypeName == 'ButtonControl'
+                and c.Name in ('自主工作', '计划先行', '仅问答', '本地电脑', '云电脑', '允许完全访问'), depth=8):
+            raise AcpError('WorkBuddy 仍在工作任务模式，未提交受限会话。')
+        buttons = self.quick_controls(scope)
+        button_id = tuple(buttons[0].GetRuntimeId()) if len(buttons) == 1 else ()
+        proof = (identity, button_id)
+        if self.quick_hint in labels and not draft:
+            self._quick_proof = proof
+            return
+        # Chromium can hide the placeholder after pasting. In that case the
+        # verified editor AND the Quick selector must still be the same controls.
+        if (draft and proof == getattr(self, '_quick_proof', None)
+                and (button_id or self.quick_hint in labels)):
+            return
+        raise AcpError('WorkBuddy 无法核验快速问答。请在新建任务中取消分组、专家和附件，选择带「免费」的快速问答。')
+
+    def select_home_mode(self, quick):
+        doc = self.document()
+        editor, scope = self.composer(doc)
+        if self.editor_text(editor):
+            raise AcpError('WorkBuddy 模式切换前已有草稿。')
+        if quick:
+            try:
+                self.verify_quick_chat()
+                return
+            except AcpError:
+                pass
+        elif not self.quick_controls(scope):
+            return
+        # Switch only on the blank new-task page, never inside a personal task.
+        def choice(c):
+            if c.ControlTypeName not in ('MenuItemControl', 'ListItemControl', 'RadioButtonControl',
+                                         'ButtonControl', 'TabItemControl') or not c.IsEnabled:
+                return False
+            label = (c.Name or '').strip()
+            return bool(re.fullmatch(r'快速问答\s*免费.*|问答', label, re.S) if quick
+                        else re.fullmatch(r'自主工作(?:\s*调用工具，交付产物)?', label))
+
+        choices = self.find(doc, choice)
+        if not choices:
+            toggles = self.find(scope, lambda c: c.ControlTypeName in ('ButtonControl', 'ComboBoxControl')
+                                and c.Name in ('模式', '选择模式', '自主工作', '计划先行', '快速问答', '快速问答 免费'))
+            if len(toggles) == 1:
+                self.invoke(toggles[0])
+                for _ in range(8):
+                    time.sleep(0.1)
+                    choices = self.find(self.document(), choice)
+                    if choices:
+                        break
+        if len(choices) != 1:
+            raise AcpError('WorkBuddy 没有唯一可用的' + ('免费快速问答' if quick else '自主工作') + '入口。')
+        item = choices[0]
+        selection = item.GetPattern(self.uia.PatternId.SelectionItemPattern)
+        if selection:
+            selection.Select()
+        else:
+            self.invoke(item)
+        for _ in range(12):
+            time.sleep(0.15)
+            self._composer_cache = None
+            try:
+                editor, scope = self.composer(self.document())
+                if quick:
+                    self.verify_quick_chat()
+                elif self.quick_controls(scope):
+                    continue
+                if not self.editor_text(editor):
+                    return
+            except (AcpError, COMError):
+                pass
+        raise AcpError('WorkBuddy 未能确认新模式的空白输入框。')
 
     def is_app_document(self, control):
         return super().is_app_document(control) or (control.Name or '').startswith(self.label + ' ')
@@ -1499,7 +1603,7 @@ class WorkBuddyWindow(WindowsApp):
 
     def editor_text(self, editor):
         text = super().editor_text(editor).lstrip('\ufeff').strip()
-        if text == '今天帮你做些什么？@ 添加上下文，/调用技能与指令':
+        if text in (self.work_hint, self.quick_hint) and not editor.GetPattern(self.uia.PatternId.ValuePattern).Value:
             return ''
         return text
 
@@ -1669,11 +1773,14 @@ class WorkBuddyWindow(WindowsApp):
                         self._composer_cache = None
                         editor, _ = self.composer(doc)
                         if not self.editor_text(editor):
-                            return doc
+                            break
             except (AcpError, COMError):
                 # 切换页面瞬间控件树可能短暂重建，继续等下一次轮询。
                 continue
-        raise AcpError('WorkBuddy 未切换到可核验的空白任务。')
+        else:
+            raise AcpError('WorkBuddy 未切换到可核验的空白任务。')
+        self.select_home_mode(quick=not task)
+        return self.document()
 
     @staticmethod
     def _compact_text(text):
@@ -1932,8 +2039,11 @@ class DesktopApp:
         executable = installed_app(self.key)
         if executable is None:
             raise AcpError(f'未发现{self.label} Windows 客户端。')
-        if restricted and self.key == 'workbuddy':
-            raise AcpError('当前 WorkBuddy 接口无法核验本轮受限权限，未提交任务。')
+        workbuddy = self.key == 'workbuddy'
+        quick = workbuddy and restricted
+        if quick and (settings.get('accessLevel') != access_level(scope) or not control
+                      or control.capability != scope or settings.get('permission') != 'read-only'):
+            raise AcpError('WorkBuddy 缺少本轮受限权限核验，未提交任务。')
         allow_files = not restricted or 'attachments' in features(scope)
         if not allow_files:
             attachments = [dict(item, name=Path(item['path']).name) for item in attachments
@@ -1945,10 +2055,13 @@ class DesktopApp:
                           and (attachments or re.search(r'文件|附件|图片|照片|截图|文档|表格|报告|压缩包|打包|幻灯片|'
                                                        r'PDF|PPT|Word|Excel|docx|xlsx|csv|Markdown|txt|zip|file|image', text, re.I)
                                or PHOTO_EDIT.search(text)))
-        workbuddy = self.key == 'workbuddy'
         expected = expected_artifacts(text, attachments) if wants_file else frozenset()
+        if restricted and (workbuddy or expected != IMAGE_EXTENSIONS):
+            # Structured document results use WeBridge tools, never a native
+            # project directory. Doubao can still deliver verified image cards.
+            wants_file = False
         sources = ''
-        if workbuddy and attachments:
+        if workbuddy and attachments and not restricted:
             paths = [item['path'] for item in attachments if Path(item['path']).suffix.lower() not in ('.apk', '.zip')]
             if paths:
                 sources = '\n本轮附件路径（只读）：\n' + '\n'.join(paths) + '\n'
@@ -1959,11 +2072,11 @@ class DesktopApp:
             artifact = (f'成果请使用文件工具保存到这个本机目录：{output}\n'
                         f'文件名使用 {prefix} 加所需扩展名。保存完成后再回复。\n' if workbuddy
                         else f'如生成成果文件，请令文件名为 {prefix}. 加原任务所需的扩展名，并提供下载。\n')
-        if not workbuddy and expected == IMAGE_EXTENSIONS:
+        if wants_file and not workbuddy and expected == IMAGE_EXTENSIONS:
             artifact = f'请直接交付一张改好或生成的图片，可用原生图片卡片。能命名时请保存为 {prefix}.png。不要发回输入原图。\n'
         # Ordinary Doubao chats upload the supplied files without opening a
         # native work surface that may have access to the user's projects.
-        task = workbuddy or not restricted and (bool(attachments) or wants_file)
+        task = not restricted and (workbuddy or bool(attachments) or wants_file)
         profile = [str(executable), getattr(system, 'binding_text', system), settings.get('persona'), task,
                    settings.get(self.key + 'ModelChoice'), settings.get(self.key + 'Reasoning'),
                    settings.get(self.key + 'Workspace'), settings.get('doubaoChatMode')]
@@ -1975,6 +2088,8 @@ class DesktopApp:
         # conversation when toggling it, still isolating owner and file scopes.
         binding_scope = ('attachments' if allow_files else 'chat') if restricted else 'owner'
         stamp = signature(profile if workbuddy else [*profile[:3], binding_scope, *profile[4:]])
+        if quick or restricted and 'library' in features(scope):
+            stamp = signature([*profile[:3], 'scoped', scope, *profile[4:]])
         restored = None
         initial_target = None
 
@@ -1982,15 +2097,19 @@ class DesktopApp:
             return not self.stopping.is_set() and (not control or not control.cancelled.is_set() and control.authorized())
 
         def verify_destination():
+            if quick:
+                panel.verify_quick_chat()
+            elif restricted:
+                panel.verify_doubao_chat()
             if restored:
                 if not panel.session_is_current(panel.document(), restored):
                     raise AcpError(f'{self.label}的当前对话已变化，这次没有提交。')
+            elif quick and panel.session_target(panel.document()) != initial_target:
+                raise AcpError('WorkBuddy 已切换问答窗口，本轮未提交。')
             elif not workbuddy and panel.session_target(panel.document()) != initial_target:
                 raise AcpError('豆包的当前对话已变化，这次没有提交。')
 
         def can_submit():
-            if restricted:
-                panel.verify_doubao_chat()
             verify_destination()
             return active() and (not control or control.protect())
 
@@ -2011,7 +2130,8 @@ class DesktopApp:
                 previous_target = panel.session_target(panel.document()) if not workbuddy else None
                 saved = previous(stamp)
                 if saved:
-                    restored = panel.restore_session(saved_session(saved), self.owns_draft)
+                    restore = panel.restore_quick_session if quick else panel.restore_session
+                    restored = restore(saved_session(saved), self.owns_draft)
                     if not restored:
                         raise SessionResumeError(f'{self.label}暂时无法恢复原来的会话，本轮未提交。')
                 elif not restricted and not workbuddy:
@@ -2029,14 +2149,19 @@ class DesktopApp:
                     task = False
                 if not restored:
                     opened = panel.open_new(panel.document(), task=task, owns_draft=self.owns_draft)
+                    if quick:
+                        initial_target = panel.session_target(opened)
                     if not workbuddy:
                         initial_target = panel.session_target(opened)
                         if initial_target and initial_target == previous_target:
                             raise AcpError('豆包未切换到新的空白对话，本轮未提交。')
                     model = settings.get(self.key + 'ModelChoice') if task else settings.get('doubaoChatMode')
                     effort = settings.get(self.key + 'Reasoning') if task else ''
-                    panel.configure(self.key, task, model, effort)
-                if restricted:
+                    if not quick:
+                        panel.configure(self.key, task, model, effort)
+                if quick:
+                    panel.verify_quick_chat()
+                elif restricted:
                     panel.verify_doubao_chat()
                 request = (f'WEBRIDGE-REQUEST-{token}\n' + (system + '\n\n' if not restored else '')
                            + '仅使用当前 App 的授权工具和所提供的文件。禁止操作系统设置、磁盘或其他会话。\n'
@@ -2048,7 +2173,8 @@ class DesktopApp:
                 submitted_at = time.time_ns() if wants_file or workbuddy else 0
                 panel.stage(request, token, () if workbuddy else attachments, active, can_submit, self.remember_draft,
                             verify_destination=verify_destination)
-            record = {'token': token, 'task': task, 'target': restored.get('target') if restored else initial_target}
+            record = {'token': token, 'task': task, 'target': restored.get('target') if restored else
+                      None if quick else initial_target}
             if workbuddy and restored and restored.get('workbuddyId'):
                 record['workbuddyId'] = restored['workbuddyId']
             remember(stamp, json.dumps(record, ensure_ascii=False))
@@ -2063,7 +2189,7 @@ class DesktopApp:
             action = None
             while active() and time.monotonic() < deadline:
                 time.sleep(0.2)
-                if workbuddy and time.monotonic() >= next_history:
+                if workbuddy and not quick and time.monotonic() >= next_history:
                     next_history = time.monotonic() + 0.7
                     native = workbuddy_turn(token, record.get('workbuddyId', ''), since=submitted_at / 1e9)
                     if native:

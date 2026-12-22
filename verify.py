@@ -2180,7 +2180,8 @@ class Verification(unittest.TestCase):
         row = dict(account=self.account, chat='private-1', details='{}')
         self.assertEqual(self.service.capability(settings, row), 'attachments+library+research')
         self.assertEqual(self.service.capability(dict(settings, engine='codex'), row), 'attachments+library')
-        self.assertEqual(self.service.capability(dict(settings, engine='doubao'), row), 'attachments+research')
+        self.assertEqual(self.service.capability(dict(settings, engine='doubao'), row), 'attachments+library+research')
+        self.assertEqual(self.service.capability(dict(settings, engine='workbuddy'), row), 'attachments+library')
         self.assertEqual(scope_tools('attachments+library+research'), ATTACHMENT_TOOLS | LIBRARY_TOOLS)
         self.assertFalse(scope_tools('owner+attachments'))
         path = self.directory / 'transport/data/media-cache/table.docx'
@@ -2300,6 +2301,168 @@ class Verification(unittest.TestCase):
                     self.assertEqual(self.harness.attachments[index]['name'], 'sample.pdf')
                     if engine in ('doubao', 'workbuddy'):
                         self.assertNotIn('用 document 分页', self.harness.turns[index][3])
+
+    def test_agent_tiers_follow_identity_not_route_claims(self):
+        cfg = json.loads(self.settings.read_text(encoding='utf-8'))
+        cfg.update(approvalContact={'account': self.account, 'id': 'private-1'}, permission='workspace-write')
+        for engine in ('deepseek', 'codex', 'workbuddy', 'doubao'):
+            cfg['engine'] = engine
+            for chat, sender, declared, expected in (
+                ('private-1', 'private-1', 'chat', 'owner'),
+                ('private-1', 'other', 'owner', 'chat'),
+                ('group@chatroom', 'private-1', 'owner', 'chat'),
+                ('group@chatroom', 'private-1', 'attachments', 'assistant'),
+                ('group@chatroom', 'friend', 'owner+attachments', 'chat'),
+            ):
+                cfg['routes'][int(chat.endswith('@chatroom'))].update(capability=declared, accessLevel='owner')
+                row = dict(account=self.account, chat=chat, details=json.dumps({'sender': sender}))
+                scope = self.service.capability(cfg, row)
+                effective = self.service.execution_settings(cfg, scope)
+                self.assertEqual(effective['accessLevel'], expected)
+                if expected != 'owner':
+                    self.assertEqual(effective['permission'], 'read-only')
+
+    def test_desktop_agent_reads_current_file_exports_and_acks_in_original_chat(self):
+        cfg = json.loads(self.settings.read_text(encoding='utf-8'))
+        cfg['routes'][1]['capability'] = 'attachments'
+        cfg['replyDelayMs'] = 0
+        cache = self.directory / 'transport/data/media-cache'
+        cache.mkdir(parents=True)
+        for engine in ('workbuddy', 'doubao'):
+            cfg['engine'] = engine
+            self.settings.write_text(json.dumps(cfg), encoding='utf-8')
+            for chat in ('private-1', 'group@chatroom'):
+                key = engine + '-' + chat
+                source = cache / (key + '.txt')
+                source.write_text('private-data-' + key, encoding='utf-8')
+                answers = iter([{'action': 'read', 'pages': [1]},
+                                {'action': 'export', 'format': 'docx', 'text': '总结-' + key}])
+                self.harness.action = lambda _: json.dumps(next(answers))
+                self.incoming(chat_id=chat, msg_id=key, at_me=True, text='总结这个文件，整理成 Word 发给我',
+                              attachment_kind='file', attachment={'path': str(source)})
+                job = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+                self.assertEqual((job['wxid'], job['delivery']), (chat, 'file'))
+                self.assertIn('private-data-' + key, self.harness.turns[-1][0])
+                self.assertNotIn(str(self.directory), self.harness.turns[-1][3])
+                self.assertEqual(self.harness.turns[-2][2], self.harness.turns[-1][2])
+                with ZipFile(job['text']) as archive:
+                    self.assertIn('总结-' + key, archive.read('word/document.xml').decode())
+                self.request('/api/reminders/ack', {'id': job['id'], 'ok': True})
+                reply = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+                self.assertIn('微信已确认发出', reply['text'])
+                self.request('/api/reminders/ack', {'id': reply['id'], 'ok': True})
+
+    def test_desktop_library_only_agent_uses_this_chats_search_results(self):
+        folder = self.directory / 'shared'
+        folder.mkdir()
+        (folder / '操作指南.txt').write_text('public-guide', encoding='utf-8')
+        cfg = json.loads(self.settings.read_text(encoding='utf-8'))
+        cfg['routes'][1].update(capability='library', libraryFolder=str(folder))
+        for engine in ('workbuddy', 'doubao'):
+            cfg.update(engine=engine, replyDelayMs=0)
+            self.settings.write_text(json.dumps(cfg), encoding='utf-8')
+            answers = iter(['{"action":"search","keyword":"指南"}', '{"action":"deliver","number":1}'])
+            self.harness.action = lambda _: next(answers)
+            self.incoming(msg_id=engine, chat_id='group@chatroom', at_me=True, text='帮我把操作指南发给我')
+            job = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+            self.assertEqual((job['wxid'], job['delivery']), ('group@chatroom', 'file'))
+            self.assertEqual(Path(job['text']).read_bytes(), b'public-guide')
+            self.assertIn('1. 操作指南.txt', self.harness.turns[-1][0])
+            self.assertNotIn(str(folder), self.harness.turns[-1][0])
+            self.request('/api/reminders/ack', {'id': job['id'], 'ok': True})
+            reply = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
+            self.request('/api/reminders/ack', {'id': reply['id'], 'ok': True})
+
+    def test_agent_cannot_choose_local_files_or_run_after_downgrade(self):
+        from unittest.mock import Mock
+        from scoped_agent import agent_reply
+        from acp_client import AcpError
+        control = TurnControl(1, threading.Lock())
+        invoke = Mock()
+        cfg = {'capability': 'attachments'}
+        files = [{'path': 'this-turn.pdf', 'mime': 'application/pdf'}]
+        for op in ('computer_info', 'send_file', 'library_send', 'shell', 'export'):
+            with self.assertRaises(AcpError):
+                agent_reply(lambda *_: json.dumps({'action': op, 'path': 'another-chat.pdf'}), invoke, cfg, files, control)
+        invoke.assert_not_called()
+        invoke.return_value = {'ok': True, 'message': 'read'}
+        ask = Mock(side_effect=['{"action":"read","path":"other.pdf"}', '已处理'])
+        self.assertEqual(agent_reply(ask, invoke, cfg, files, control), '已处理')
+        self.assertEqual(invoke.call_args.args[0]['arguments']['path'], 'this-turn.pdf')
+        def revoke(*_):
+            control.authorized = lambda: False
+            return '{"action":"read"}'
+        with self.assertRaises(TurnInterrupted):
+            agent_reply(revoke, invoke, cfg, files, control)
+        self.assertEqual(invoke.call_count, 1)
+
+    def test_workbuddy_quick_proof_cannot_be_faked_by_a_label_or_pasted_message(self):
+        from unittest.mock import Mock
+        from desktop_client import WorkBuddyWindow, AcpError
+        panel = WorkBuddyWindow.__new__(WorkBuddyWindow)
+        editor = Mock(Name='快速问答', HelpText='', AriaProperties='')
+        editor.GetRuntimeId.return_value = [1]
+        scope, button = Mock(), Mock(Name='快速问答')
+        scope.GetRuntimeId.return_value = [2]
+        button.GetRuntimeId.return_value = [3]
+        panel.document = Mock()
+        panel.composer = Mock(return_value=(editor, scope))
+        panel.quick_controls = Mock(return_value=[button])
+        panel.find = Mock(return_value=[])
+        panel.editor_text = Mock(return_value=panel.quick_hint)
+        with self.assertRaises(AcpError):
+            panel.verify_quick_chat()
+        panel.editor_text.return_value = ''
+        with self.assertRaises(AcpError):
+            panel.verify_quick_chat()
+        editor.HelpText = panel.quick_hint
+        panel.verify_quick_chat()
+        editor.HelpText = ''
+        panel.editor_text.return_value = '已粘贴'
+        panel.verify_quick_chat()
+        editor.GetRuntimeId.return_value = [4]
+        with self.assertRaises(AcpError):
+            panel.verify_quick_chat()
+
+    def test_workbuddy_quick_turns_reuse_verified_session_without_native_project_access(self):
+        from unittest.mock import Mock
+        from desktop_client import DesktopApp, AcpError
+        engine = DesktopApp(self.directory, self.service.stop, self.service.emit, self.service.permission, key='workbuddy')
+        panel = Mock(clipboard_restore_failed=False)
+        panel.session_target.return_value = None
+        def submit(prompt, token, files, active, can_submit, remember, verify_destination):
+            self.assertNotIn('secret-path', prompt)
+            self.assertFalse(files)
+            verify_destination()
+            self.assertTrue(can_submit())
+            panel.document_text.return_value = f'WEBRIDGE-RESULT-{token}\n完成\nWEBRIDGE-DONE-{token}'
+        panel.stage.side_effect = submit
+        panel.restore_quick_session.side_effect = lambda record, _: record
+        bindings = {}
+        ctrl = TurnControl(1, threading.Lock())
+        ctrl.capability = 'attachments'
+        settings = self.service.execution_settings(dict(engine='workbuddy', taskOutput='secret-path'), ctrl.capability)
+        args = (settings, '', bindings.get, bindings.__setitem__, '看附件', lambda **_: '仅文本',
+                [{'mime':'application/pdf', 'path':'secret-path/test.pdf'}], ctrl)
+        with (
+            patch('desktop_client.WorkBuddyWindow', return_value=panel),
+            patch('desktop_client.installed_app', return_value=self.directory / 'WorkBuddy.exe'),
+            patch('desktop_client._wrg_acquire_gui', return_value=1),
+            patch('desktop_client._wrg_release_gui'),
+            patch('desktop_client.time.sleep'),
+            patch('desktop_client.workbuddy_turn', side_effect=AssertionError('不读取主人任务')),
+        ):
+            for _ in range(2):
+                self.assertEqual(engine.execute(*args), '完成')
+            self.assertIs(panel.open_new.call_args.kwargs['task'], False)
+            panel.restore_quick_session.assert_called_once()
+            panel.restore_session.assert_not_called()
+            panel.configure.assert_not_called()
+            self.assertEqual(len(bindings), 1)
+            panel.verify_quick_chat.side_effect = AcpError('未核验快速问答')
+            with self.assertRaisesRegex(AcpError, '未核验快速问答'):
+                engine.execute(*args)
+            self.assertEqual(panel.stage.call_count, 2)
 
     def test_workbuddy_does_not_submit_restricted_documents(self):
         from acp_client import AcpError

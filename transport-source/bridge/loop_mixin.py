@@ -394,7 +394,7 @@ class LoopMixin:
         from uia_boot import low_integrity
         restricted = low_integrity()
         if restricted:
-            G.log_warn('桥接运行在低完整性级别，Windows 可能阻止点击和粘贴。请从正常安装目录启动 Webrige。')
+            G.log_warn('桥接运行在低完整性级别，Windows 可能阻止点击和粘贴。请从正常安装目录启动 WeBridge。')
         activity = vars(self).get('uia_activity')
         native_window = (0, 0)
         native_state = None

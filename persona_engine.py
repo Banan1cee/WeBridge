@@ -1,4 +1,4 @@
-"""Run the original persona implementation against Webrige conversation data."""
+"""Run the original persona implementation against WeBridge conversation data."""
 
 import json
 from pathlib import Path
@@ -15,7 +15,7 @@ def compose(settings, state, row, owner, count, group_title=''):
     payload = {'persona': config, 'state': str(state), 'message': message, 'count': count}
     program = ROOT / 'persona-runtime' / 'node.exe'
     if not program.is_file():
-        raise FileNotFoundError('人设运行时缺失，请重新安装 Webrige。')
+        raise FileNotFoundError('人设运行时缺失，请重新安装 WeBridge。')
     result = subprocess.run([str(program), str(ROOT / 'persona-runtime' / 'persona.cjs')],
                             input=json.dumps(payload, ensure_ascii=False), capture_output=True,
                             encoding='utf-8', check=True, timeout=10,

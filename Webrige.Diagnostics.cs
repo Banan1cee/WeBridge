@@ -107,7 +107,7 @@ internal sealed partial class WorkspaceWindow
             Gap(10), Label("运行与通道", 16, true), Gap(8), diagnosticRuntimeText)));
         page.Children.Add(Card(Column(Label("数据维护", 16, true), Gap(8),
             Row(Action("备份记忆", BackupMemory), Action("恢复记忆", RestoreMemory), Action("重置全部", ResetLocalData)),
-            Label("记忆备份包含会话备注。重置前会保留一份完整 Webrige 数据目录。", 12, false, "#52686B"))));
+            Label("记忆备份包含会话备注。重置前会保留一份完整 WeBridge 数据目录。", 12, false, "#52686B"))));
         RenderDiagnosticChecks();
         RenderDiagnosticLogs();
         if (service != null)
@@ -176,8 +176,8 @@ internal sealed partial class WorkspaceWindow
 
     private void BackupMemory()
     {
-        var picker = new Microsoft.Win32.SaveFileDialog { Filter = "Webrige 记忆备份|*.json",
-            FileName = "Webrige-memory-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json" };
+        var picker = new Microsoft.Win32.SaveFileDialog { Filter = "WeBridge 记忆备份|*.json",
+            FileName = "WeBridge-memory-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json" };
         if (picker.ShowDialog(this) != true) return;
         try
         {
@@ -189,7 +189,7 @@ internal sealed partial class WorkspaceWindow
 
     private void RestoreMemory()
     {
-        var picker = new Microsoft.Win32.OpenFileDialog { Filter = "Webrige 记忆备份|*.json" };
+        var picker = new Microsoft.Win32.OpenFileDialog { Filter = "WeBridge 记忆备份|*.json" };
         if (Directory.Exists(BackupFolder)) picker.InitialDirectory = BackupFolder;
         if (picker.ShowDialog(this) != true) return;
         try
@@ -214,15 +214,15 @@ internal sealed partial class WorkspaceWindow
             if (Save()) SetDiagnosticHint("记忆已恢复。旧备注备份在 " + backup);
             else { settings["memory"] = snapshot["memory"]; settings["accountMemory"] = snapshot["accountMemory"]; }
         }
-        catch (Exception) { SetDiagnosticHint("无法恢复这个 Webrige 记忆备份。"); }
+        catch (Exception) { SetDiagnosticHint("无法恢复这个 WeBridge 记忆备份。"); }
     }
 
     private void ResetLocalData()
     {
-        if (MessageBox.Show(this, "重置会清空 Webrige 的设置、聊天记录、人设、授权和本机凭据。重置前会完整备份。继续？",
+        if (MessageBox.Show(this, "重置会清空 WeBridge 的设置、聊天记录、人设、授权和本机凭据。重置前会完整备份。继续？",
             "重置全部", MessageBoxButton.YesNo) != MessageBoxResult.Yes ||
-            MessageBox.Show(this, "确认停止桥接并重置 Webrige 数据？",
-            "确认重置 Webrige", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+            MessageBox.Show(this, "确认停止桥接并重置 WeBridge 数据？",
+            "确认重置 WeBridge", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
         string backup = Path.Combine(BackupFolder, "reset-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff"));
         try
         {
@@ -253,6 +253,6 @@ internal sealed partial class WorkspaceWindow
         SetBridgeState("stopped");
         StartService();
         Navigate("diagnostics");
-        SetDiagnosticHint("Webrige 已重置。原数据备份在 " + backup);
+        SetDiagnosticHint("WeBridge 已重置。原数据备份在 " + backup);
     }
 }

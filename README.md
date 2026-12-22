@@ -1,50 +1,54 @@
-# Webrige
+# WeBridge
 
-[官方网站](https://whalegirl12.github.io/Webrige/) · [功能演示](https://whalegirl12.github.io/Webrige/#demo) · [快速上手](https://whalegirl12.github.io/Webrige/#start)
+**把微信接到你选的 AI 引擎。**
 
-Webrige 是 Windows 上的微信桥接程序。它把已接入会话里的消息和附件交给选中的引擎，再把回复和任务成果发回微信。可选引擎包括 DeepSeek Harness、Codex、豆包和 WorkBuddy，每条私聊和每个群聊各自保留引擎会话。
+[官方网站](https://whalegirl12.github.io/WeBridge/) · [功能演示](https://whalegirl12.github.io/WeBridge/#demo) · [快速上手](https://whalegirl12.github.io/WeBridge/#start)
+
+WeBridge 是 Windows 上的微信桥接程序。它把已接入会话里的消息和附件交给选中的引擎，再把回复和任务成果发回微信。可选引擎包括 DeepSeek Harness、Codex、豆包和 WorkBuddy，每条私聊和每个群聊各自保留引擎会话。
 
 ## 下载和使用
 
-从 [Releases](https://github.com/whalegirl12/Webrige/releases) 下载 Windows x64 安装程序。
+从 [Releases](https://github.com/whalegirl12/WeBridge/releases) 下载 Windows x64 安装程序。
+
+从 Webrige 1.2.0 或更早版本升级时，可继续使用应用左下角的「检查更新」。覆盖安装后，应用显示为 WeBridge，沿用现有安装目录和会话数据。
 
 1. 在「模型与推理」选择引擎，并在对应客户端完成登录。
-2. 在桌面微信登录后打开 Webrige，在「微信桥接」启动桥接并接入要使用的会话。
+2. 在桌面微信登录后打开 WeBridge，在「微信桥接」启动桥接并接入要使用的会话。
 3. 在「人设」载入预设。修改职业、外观、性格、背景和说话方式后，点「保存人设」。
 4. 可以从微信发来图片或文档，再说明要如何处理。如果需要回传，在任务里明确说「把修改后的文件发给我」。
 
-### 1.2.0 使用提示
+### 使用提示
 
 - 本人私聊可用文件名关键词索取当前引擎工作区内的文档，例如「把月背 打印版 PDF 发我」。只搜索当前目录和下一层普通子目录。多份命中时，在三分钟内回复编号选择。收到文件后十分钟内可以说「把这份转成 PDF 发来」。群聊没有工作区搜索权限。
 - Markdown、TXT 和 DOCX 可按正文重新排版为 PDF 或 Word，原文件保留。转换不包含图片和复杂布局。内容与扩展名不符的 PDF、DOCX 不会作为成果发出。
 - DSH Desktop 的解包版通过随附的 Node 运行命令行入口，保留 DSH 的工作区沙箱和审批。
-- 豆包把侧栏「新对话」误报为禁用时，Webrige 会核对按钮所在位置、前台焦点和空白会话。入口被遮挡、输入框有用户草稿或仍停在旧会话时不会提交。
+- 豆包把侧栏「新对话」误报为禁用时，WeBridge 会核对按钮所在位置、前台焦点和空白会话。入口被遮挡、输入框有用户草稿或仍停在旧会话时不会提交。
 - 微信启动后可能暂时只暴露一个窗口外壳。桥接收到新消息时会重查尚未就绪的控件，发送前也会重新获取窗口和输入框。控件仍不可用时停止本次发送，不用截图或 OCR 判断目标，不自动重发。
 - 输入框有草稿时会保留内容。上一轮工具仍在处理时，日志会标明新消息已排队。
-- 微信已经在桌面、桥接却提示没找到主窗口时，Webrige 会根据所选账号的数据库文件占用情况核对窗口进程。账号不匹配或没有足够证据时停止发送。
+- 微信已经在桌面、桥接却提示没找到主窗口时，WeBridge 会根据所选账号的数据库文件占用情况核对窗口进程。账号不匹配或没有足够证据时停止发送。
 
 - 群聊和私聊开启「处理附件」后，DSH、Codex 可用文档工具修改 DOCX 正文并另存副本。例如，发来 Word 后说「把标题和结论润色一下，改好的文件发给我」。原件保留，修改时每处原文须在段内且能唯一定位。
 - 文件发送只使用绑定窗口的原生控件。切换窗口或发现草稿会中止操作。仅核对到微信发出记录后报告成功，回执不明时请先检查原会话。
-- 「UIA 自检」和桥接心跳使用同一套控件判据。微信只提供窗口外壳时，诊断页提示「原生 UIA 未就绪 · 等待聊天控件」。如果能看到微信但点击或粘贴没反应，请检查「微信桥接权限」。低完整性进程可能无法向普通窗口输入，请从正式安装目录启动 Webrige。
+- 「UIA 自检」和桥接心跳使用同一套控件判据。微信只提供窗口外壳时，诊断页提示「原生 UIA 未就绪 · 等待聊天控件」。如果能看到微信但点击或粘贴没反应，请检查「微信桥接权限」。低完整性进程可能无法向普通窗口输入，请从正式安装目录启动 WeBridge。
 
 - 普通文字使用微信前台 UIA 核对目标会话和空输入框，粘贴后回读正文。发送时不切换托盘，不调用右键菜单。诊断日志分别记录账号核验、文字提交和回执等待的耗时。
 
 - 会话默认可聊天和看图。微信本机已有原图就直接使用，否则优先使用普通清晰版。缺图时最多重试 2 秒，跳过缩略图和预览截图。发送者可追问「再看一下原图」重新取图。「处理附件」和「联网搜索」可分别勾选。
 - 授权处理附件后，四个引擎均可获得 DOCX、PDF、PPTX 的正文节选。扫描 PDF 使用 Windows OCR，可指定「第 21 页」或「第 21 至 23 页」。微信文件须在电脑端完成下载，最大 64 MiB。可在同一聊天引用自己发的文件继续提问。
 - DSH 和 Codex 可调用文档工具继续读取。豆包还会上传原件。WorkBuddy 可通过本轮文件路径读取原件，目前仅对主人私聊和本机试聊开放，普通私聊和群聊无法核验受限权限，任务不会提交。
-- 明确要求回传图片或文件时，豆包可以从当前请求后的成果卡片取件，WorkBuddy 可以从本轮专用目录取件。两者都允许只交附件。若检测到多个候选、无法确认来源或返回的是同一份输入原件，Webrige 会停止回传。普通文字回复仍核验本轮标记。
+- 明确要求回传图片或文件时，豆包可以从当前请求后的成果卡片取件，WorkBuddy 可以从本轮专用目录取件。两者都允许只交附件。若检测到多个候选、无法确认来源或返回的是同一份输入原件，WeBridge 会停止回传。普通文字回复仍核验本轮标记。
 
 - 「微信桥接 → 回复偏好」可以设置群聊和私聊的初始历史、合并等待时间、图片重试、单次回复气泡上限和表情识别。底部提供实色面板和减少动画选项。
 - 微信接收队列按账号保存在本机，内核确认后移除待处理记录。前台输入前会重新确认权限，可能已经提交的消息不会直接重发。聊天记录会区分排队、生成、发送成功与结果待核对。
-- 主人私聊和本机试聊按当前引擎可用的功能查询公开资料。普通私聊和群聊勾选「联网搜索」后，DSH 可用搜索工具，豆包会收到按需使用客户端搜索的提示。Webrige 不替客户端打开搜索开关。Codex 的受限会话仍关闭搜索，WorkBuddy 仍限主人私聊和本机试聊。
+- 主人私聊和本机试聊按当前引擎可用的功能查询公开资料。普通私聊和群聊勾选「联网搜索」后，DSH 可用搜索工具，豆包会收到按需使用客户端搜索的提示。WeBridge 不替客户端打开搜索开关。Codex 的受限会话仍关闭搜索，WorkBuddy 仍限主人私聊和本机试聊。
 - 资料库可由 DSH 或 Codex 在指定聊天搜索并按明确要求发送普通文档和图片。每个聊天需要单独选定资料目录并确认授权。切换引擎不会改写会话权限。
 - 群内非 @ 来信记录、启动补录和文件归档均默认关闭。启用前请确认群成员知情并选择专用目录。补录的记录不传给模型，归档只按本地文件名规则分类和内容摘要去重。详见[使用说明](使用说明.txt)。
 
 初次配置、会话权限、主人审批、语音和诊断说明见 [使用说明](使用说明.txt)。各会话使用「模型与推理」中选定的引擎，并沿用各自的权限。普通会话默认可聊天和看图。开放会话附件后，可处理该会话提交的文件。桌面客户端任务依赖应用版本暴露的 Windows 无障碍控件和可核验的权限。
 
-使用 Anywhere Labs DSH Desktop 时，在 Webrige 里选「DeepSeek Harness」引擎。Webrige 会尝试通过开始菜单发现自定义目录里的安装，也可在「模型与推理 → 高级设置 → 选择引擎程序」手动选择 `DSH Desktop.exe`。
+使用 Anywhere Labs DSH Desktop 时，在 WeBridge 里选「DeepSeek Harness」引擎。WeBridge 会尝试通过开始菜单发现自定义目录里的安装，也可在「模型与推理 → 高级设置 → 选择引擎程序」手动选择 `DSH Desktop.exe`。
 
-桌面端左下角有「检查更新」和「赞助」。顶部的铃铛用于查看公告，月亮和太阳用于手动切换深色和浅色主题，Webrige 会记住选择。发现新版本或新公告时，弹窗出现在顶部栏下方。点「立即更新」会下载并校验官方安装包，然后打开安装向导。「赞助」会打开项目作者的爱发电页面。
+桌面端左下角有「检查更新」和「赞助」。顶部的铃铛用于查看公告，月亮和太阳用于手动切换深色和浅色主题，WeBridge 会记住选择。发现新版本或新公告时，弹窗出现在顶部栏下方。点「立即更新」会下载并校验官方安装包，然后打开安装向导。「赞助」会打开项目作者的爱发电页面。
 
 维护者可以在主分支的 [announcements.json](announcements.json) 设置一条公告。填写唯一的 `id`、标题 `title` 和纯文本正文 `body`。发新公告时更换 `id`，撤下公告时将文件内容改为 `{}`。
 
@@ -52,17 +56,17 @@ Webrige 是 Windows 上的微信桥接程序。它把已接入会话里的消息
 
 在 Windows x64 上准备 Inno Setup、.NET 10 SDK、Node.js 24.22.3，以及带有微信桥接依赖的 Python 3.12 x64 运行目录。Python 依赖清单见 [requirements.txt](transport-source/bridge/requirements.txt)，WeChat Auto 的固定源码与哈希在 vendor 目录内。
 
-    .\build.ps1 -Output .\artifacts -InnoCompiler 'C:\Tools\Inno Setup\ISCC.exe' -PythonRuntime 'C:\Tools\WebrigePython' -NodeRuntime 'C:\Tools\Node24\node.exe' -StageDirectory stage-release
+    .\build.ps1 -Output .\artifacts -InnoCompiler 'C:\Tools\Inno Setup\ISCC.exe' -PythonRuntime 'C:\Tools\WeBridgePython' -NodeRuntime 'C:\Tools\Node24\node.exe' -StageDirectory stage-release
 
-构建产物在 artifacts 目录中。要单独验证暂存目录，可以运行 Webrige.exe --self-test，再设置 WEBRIGE_TEST_STAGE 指向同一目录并用随包的 Python 执行 verify.py。
+构建产物在 artifacts 目录中。要单独验证暂存目录，可以运行 WeBridge.exe --self-test，再设置 WEBRIGE_TEST_STAGE 指向同一目录并用随包的 Python 执行 verify.py。
 
 ## 贡献与致谢
 
-Webrige 的微信桥接、人设、语音和朋友圈功能复用了鲸鲸 / Whale Girl 的代码。感谢共同打造和维护原项目的作者与社区。 [鲸鱼女孩团队分工](https://github.com/Banan1cee/whale_girl/blob/main/website/content/team.json) · [原项目署名与许可](https://github.com/Banan1cee/whale_girl/blob/main/docs/NOTICE.md)
+WeBridge 的微信桥接、人设、语音和朋友圈功能复用了鲸鲸 / Whale Girl 的代码。感谢共同打造和维护原项目的作者与社区。 [鲸鱼女孩团队分工](https://github.com/Banan1cee/whale_girl/blob/main/website/content/team.json) · [原项目署名与许可](https://github.com/Banan1cee/whale_girl/blob/main/docs/NOTICE.md)
 
 ### 鲸鱼女孩共同作者
 
-- **Banan1cee** 发起鲸鱼女孩，开发语音功能和插件系统，并发起 Webrige。 [GitHub](https://github.com/Banan1cee)
+- **Banan1cee** 发起鲸鱼女孩，开发语音功能和插件系统，并发起 WeBridge。 [GitHub](https://github.com/Banan1cee)
 - **Muzi0336** 参与鲸鱼女孩的内核架构、桌面启动器、自动化构建与测试，推动人设模块化和预设管理。 [GitHub](https://github.com/Muzi0336) · [人设与预设改动](https://github.com/Banan1cee/whale_girl/pull/159)
 - **xmuzhou** 参与鲸鱼女孩的记忆系统、对话预算和视觉模型接入，并改进微信桥接的异常处理和执行回执。 [GitHub](https://github.com/xmuzhou) · [微信桥接修复](https://github.com/Banan1cee/whale_girl/commit/c548f4d)
 
@@ -70,13 +74,13 @@ Webrige 的微信桥接、人设、语音和朋友圈功能复用了鲸鲸 / Wha
 
 ### 微信自动化上游
 
-- **fanyuantaier 和 WeChat Auto 社区** 维护了 Webrige 随包使用的 `wechatauto-replica 1.3.0.2`，提供微信消息监听、图片和文件读取、窗口定位及桌面自动化。 [项目源码](https://github.com/fanyuantaier/wechatauto-replica) · [版本记录](https://pypi.org/project/wechatauto-replica/#description)
+- **fanyuantaier 和 WeChat Auto 社区** 维护了 WeBridge 随包使用的 `wechatauto-replica 1.3.0.2`，提供微信消息监听、图片和文件读取、窗口定位及桌面自动化。 [项目源码](https://github.com/fanyuantaier/wechatauto-replica) · [版本记录](https://pypi.org/project/wechatauto-replica/#description)
 - **cluic 和 wxauto 社区** 开发了 Windows 微信自动化项目 wxauto，WeChat Auto 沿用了其自动化思路。 [项目源码](https://github.com/cluic/wxauto)
 - **WeChat Auto 的测试与修复贡献者** 包括 vesio（UIA 控件树）、nanshanjack（窗口锁问题）、maozhitao12450（图片下载问题）、uiharukazari0105 和 WrenZephyrSol（语音及消息分片问题）、wenjiavv（布局和发送验证）、tryqylz（发送者识别），以及 dhz1145（窗口定位、多账号安全与发送验证）。 [随包上游致谢与版本记录](vendor/wechatauto/dist-info/METADATA)
 
 ### 运行时、开源依赖和外部服务
 
-| 项目 | 在 Webrige 中的用途 |
+| 项目 | 在 WeBridge 中的用途 |
 | --- | --- |
 | Python、Node.js、Microsoft .NET / WPF | Python 运行桥接和本地服务，Node.js 运行人设逻辑，.NET / WPF 提供 Windows 界面和语音组件。 |
 | pywin32、uiautomation、comtypes、winsdk | 连接 Windows API、读写微信界面控件，以及使用系统 OCR。 |
@@ -87,11 +91,11 @@ Webrige 的微信桥接、人设、语音和朋友圈功能复用了鲸鲸 / Wha
 | Requests、urllib3、certifi、charset-normalizer、idna | 支持 HTTP 请求、证书验证及字符和域名处理。 |
 | cryptography、cffi、pycparser、zstandard、psutil | 支持加密数据读取、原生接口、压缩数据处理和 Windows 进程检测。 |
 | Inno Setup、pip、setuptools、wheel | 构建 Windows 安装程序及管理 Python 依赖。 |
-| DeepSeek Harness、Agent Client Protocol（ACP） | Webrige 通过 ACP 与用户单独安装的 Harness 交换会话消息、附件和工具结果。 |
+| DeepSeek Harness、Agent Client Protocol（ACP） | WeBridge 通过 ACP 与用户单独安装的 Harness 交换会话消息、附件和工具结果。 |
 | DeepSeek、阿里云百炼、BreezeBlue、MiniMax、硅基流动 | 提供可配置的语音识别或合成服务。 |
 
 [微信桥接依赖清单](transport-source/bridge/requirements.txt) · [NAudio](https://github.com/naudio/NAudio) · [pypdf](https://github.com/py-pdf/pypdf) · [VB-Audio Cable](https://vb-audio.com/Cable/) · [DeepSeek Harness ACP](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/acp/acp)
 
 ## 许可证
 
-Webrige 使用 [AGPL-3.0-only](LICENSE)。上游声明与组件许可证见 [NOTICE.txt](NOTICE.txt) 和各组件目录。
+WeBridge 使用 [AGPL-3.0-only](LICENSE)。上游声明与组件许可证见 [NOTICE.txt](NOTICE.txt) 和各组件目录。

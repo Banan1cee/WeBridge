@@ -14,9 +14,9 @@ using System.Windows.Controls;
 
 internal sealed partial class WorkspaceWindow
 {
-    private const string LatestReleaseApi = "https://api.github.com/repos/whalegirl12/Webrige/releases/latest";
-    private const string ReleasesPage = "https://github.com/whalegirl12/Webrige/releases";
-    private const string AnnouncementsFeed = "https://raw.githubusercontent.com/whalegirl12/Webrige/main/announcements.json";
+    private const string LatestReleaseApi = "https://api.github.com/repos/whalegirl12/WeBridge/releases/latest";
+    private const string ReleasesPage = "https://github.com/whalegirl12/WeBridge/releases";
+    private const string AnnouncementsFeed = "https://raw.githubusercontent.com/whalegirl12/WeBridge/main/announcements.json";
     private const string SponsorPage = "https://afdian.com/a/Banan1ce";
     private const long MaxInstallerSize = 2L * 1024 * 1024 * 1024;
     private static readonly Version RunningVersion = typeof(WorkspaceWindow).Assembly.GetName().Version;
@@ -158,7 +158,7 @@ internal sealed partial class WorkspaceWindow
         updateTitle.Text = "发现新版本 " + tag.TrimStart('v', 'V');
         updateNotes.Text = ShortText(release, "body", 4000);
         if (updateNotes.Text.Length == 0) updateNotes.Text = "更新内容请查看 GitHub 发布页。";
-        updateStatus.Text = availableInstaller != null ? "下载并校验后，将关闭 Webrige 并打开安装向导。"
+        updateStatus.Text = availableInstaller != null ? "下载并校验后，将关闭 WeBridge 并打开安装向导。"
                                                         : "此版本暂无可校验的安装包，可查看发布页。";
         updateButton.Content = "有新版本";
         updatePopup.Visibility = Visibility.Visible;
@@ -170,7 +170,7 @@ internal sealed partial class WorkspaceWindow
         foreach (var asset in Items(Value(release, "assets")))
         {
             string name = Text(asset, "name");
-            var match = Regex.Match(name, @"\AWebrige-(\d+\.\d+(?:\.\d+){0,2})-Setup-x64\.exe\z");
+            var match = Regex.Match(name, @"\AWeBridge-(\d+\.\d+(?:\.\d+){0,2})-Setup-x64\.exe\z");
             Version installerVersion;
             if (!match.Success || !Version.TryParse(match.Groups[1].Value, out installerVersion) ||
                 WithAllVersionParts(installerVersion) != version) continue;
@@ -239,7 +239,7 @@ internal sealed partial class WorkspaceWindow
 
     private static string DownloadInstaller(ReleaseInstaller installer, IProgress<int> progress, CancellationToken cancellation)
     {
-        string file = Path.Combine(Path.GetTempPath(), "Webrige-update-" + Guid.NewGuid().ToString("N") + "-" + installer.Name);
+        string file = Path.Combine(Path.GetTempPath(), "WeBridge-update-" + Guid.NewGuid().ToString("N") + "-" + installer.Name);
         Uri uri = new Uri(installer.WebUrl);
         try
         {
@@ -280,7 +280,7 @@ internal sealed partial class WorkspaceWindow
         if (string.IsNullOrEmpty(location) || !Uri.TryCreate(uri, location, out next) ||
             next.Scheme != Uri.UriSchemeHttps || !next.IsDefaultPort || next.UserInfo.Length != 0 ||
             (next.Host != "release-assets.githubusercontent.com" && next.Host != "objects.githubusercontent.com" &&
-             (next.Host != "github.com" || !next.AbsolutePath.StartsWith("/whalegirl12/Webrige/releases/download/", StringComparison.Ordinal))))
+             (next.Host != "github.com" || !next.AbsolutePath.StartsWith("/whalegirl12/WeBridge/releases/download/", StringComparison.Ordinal))))
             throw new InvalidDataException("安装包下载地址无效。");
         return next;
     }
@@ -454,7 +454,7 @@ internal sealed partial class WorkspaceWindow
     private static HttpWebRequest GithubRequest(Uri uri)
     {
         var request = (HttpWebRequest)WebRequest.Create(uri);
-        request.UserAgent = "Webrige/" + RunningVersion.ToString(3);
+        request.UserAgent = "WeBridge/" + RunningVersion.ToString(3);
         request.Timeout = request.ReadWriteTimeout = 8000;
         request.AllowAutoRedirect = false;
         return request;
@@ -482,11 +482,11 @@ internal sealed partial class WorkspaceWindow
         }
         if (ShowAnnouncement(null, true) ||
             ShowAnnouncement(Record("id", "../unsafe", "title", "公告", "body", "测试"), true) ||
-            !ShowAnnouncement(Record("id", "self-test", "title", "项目公告", "body", "最新使用说明与下载地址可在 Webrige 项目主页查看。"), true))
+            !ShowAnnouncement(Record("id", "self-test", "title", "项目公告", "body", "最新使用说明与下载地址可在 WeBridge 项目主页查看。"), true))
             throw new InvalidDataException("公告验证失败。");
 
         const string sampleTag = "v1.1.0";
-        const string sampleName = "Webrige-1.1.0-Setup-x64.exe";
+        const string sampleName = "WeBridge-1.1.0-Setup-x64.exe";
         const string sampleDigest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         var asset = Record("name", sampleName, "size", 3, "digest", "sha256:" + sampleDigest,
                            "browser_download_url", ReleasesPage + "/download/" + sampleTag + "/" + sampleName);
@@ -497,6 +497,9 @@ internal sealed partial class WorkspaceWindow
         if (installer == null || installer.Digest != sampleDigest ||
             FindReleaseInstaller(sample, "v9.9", newer) != null)
             throw new InvalidDataException("更新安装包选择异常。");
+        asset["browser_download_url"] = "https://github.com/whalegirl12/Webrige/releases/download/" + sampleTag + "/" + sampleName;
+        if (FindReleaseInstaller(sample, sampleTag, newer) != null)
+            throw new InvalidDataException("更新安装包应由当前仓库提供。");
         using (var output = new MemoryStream())
         using (var source = new MemoryStream(Encoding.ASCII.GetBytes("abc")))
             WriteVerifiedInstaller(source, output, installer, new Progress<int>(), CancellationToken.None);

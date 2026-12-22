@@ -1,4 +1,4 @@
-"""Local Webrige self-checks, diagnostic logs and support archives."""
+"""Local WeBridge self-checks, diagnostic logs and support archives."""
 
 import ctypes
 from datetime import datetime
@@ -241,14 +241,14 @@ def read_wechat_elevation(bound_pid):
 def wechat_permission_check(bridge_elevated, wechat_elevated, preflight, restricted=False):
     if restricted:
         return {'name': '微信桥接权限', 'ok': False, 'detail':
-                '桥接处于低完整性级别，Windows 可能阻止点击和粘贴。请从正常安装目录启动 Webrige。'}
+                '桥接处于低完整性级别，Windows 可能阻止点击和粘贴。请从正常安装目录启动 WeBridge。'}
     labels = {True: '管理员权限', False: '普通权限', None: '未确认'}
     compatible = None if bridge_elevated is None or wechat_elevated is None else bridge_elevated or not wechat_elevated
     detail = f'微信：{labels[wechat_elevated]} · 桥接：{labels[bridge_elevated]}'
     if compatible is False:
         detail += '。微信权限更高，Windows 可能拦截界面操作。请用普通权限重新打开微信。'
     if preflight:
-        detail += '（按 Webrige 启动权限预检）'
+        detail += '（按 WeBridge 启动权限预检）'
     return {'name': '微信桥接权限', 'ok': compatible, 'detail': detail}
 
 
@@ -406,7 +406,7 @@ def log_entries(state):
 def export_logs(state, report, raw):
     folder = state / 'diagnostics'
     folder.mkdir(parents=True, exist_ok=True)
-    name = datetime.now().strftime('Webrige-诊断-%Y%m%d-%H%M%S-%f.zip')
+    name = datetime.now().strftime('WeBridge-诊断-%Y%m%d-%H%M%S-%f.zip')
     target = folder / name
     with ZipFile(target, 'x', compression=ZIP_DEFLATED) as archive:
         safe = {'runtime': report['runtime'], 'checks': [{'name': row['name'], 'ok': row['ok']} for row in report['items']],

@@ -226,7 +226,7 @@ internal sealed partial class WorkspaceWindow
 
     private void ExportPersona(Dictionary<string, object> fields)
     {
-        var dialog = new Microsoft.Win32.SaveFileDialog { Filter = "人设 JSON|*.json", FileName = "Webrige-persona.json" };
+        var dialog = new Microsoft.Win32.SaveFileDialog { Filter = "人设 JSON|*.json", FileName = "WeBridge-persona.json" };
         if (dialog.ShowDialog(this) != true) return;
         fields["schemaVersion"] = 1;
         fields["personaName"] = fields["name"];

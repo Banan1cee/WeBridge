@@ -33,7 +33,7 @@ def owned_windows(boot, matches):
     if not windows:
         return [], '没有找到微信主窗口。请打开已登录的电脑版微信。'
     if any(value is None for value in owners.values()):
-        return [], '已找到微信窗口，暂时无法核验账号归属。请确认微信和 Webrige 的运行权限一致。'
+        return [], '已找到微信窗口，暂时无法核验账号归属。请确认微信和 WeBridge 的运行权限一致。'
     if login:
         return [], '检测到微信登录页，未找到所选账号的聊天主窗口。请登录所选账号。其他账号的窗口不会用于发送。'
     return [], '当前微信窗口与所选账号不匹配。请检查登录账号和微信数据目录。'

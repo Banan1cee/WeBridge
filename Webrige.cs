@@ -17,9 +17,9 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyTitle("Webrige")]
-[assembly: System.Reflection.AssemblyProduct("Webrige")]
-[assembly: System.Reflection.AssemblyVersion("1.2.0.0")]
+[assembly: System.Reflection.AssemblyTitle("WeBridge")]
+[assembly: System.Reflection.AssemblyProduct("WeBridge")]
+[assembly: System.Reflection.AssemblyVersion("1.2.1.0")]
 
 internal static class Program
 {
@@ -34,7 +34,7 @@ internal static class Program
         {
             if (!acquired && !selfTest && !preview)
             {
-                MessageBox.Show("Webrige 已在运行。", "Webrige");
+                MessageBox.Show("WeBridge 已在运行。", "WeBridge");
                 return 1;
             }
             var window = new WorkspaceWindow(selfTest || preview);
@@ -130,7 +130,7 @@ internal sealed partial class WorkspaceWindow : Window
         testingAppearance = testing;
         using (var file = File.OpenRead(Path.Combine(root, "Theme.xaml")))
             Resources.MergedDictionaries.Add((ResourceDictionary)XamlReader.Load(file));
-        Title = "Webrige";
+        Title = "WeBridge";
         Width = 1140;
         Height = 790;
         MinWidth = 900;
@@ -337,7 +337,7 @@ internal sealed partial class WorkspaceWindow : Window
             else File.Move(temp, path);
             return true;
         }
-        catch (Exception) { Log("无法保存设置。请检查 Webrige 的本地目录权限。"); return false; }
+        catch (Exception) { Log("无法保存设置。请检查 WeBridge 的本地目录权限。"); return false; }
     }
 
     private TextBlock Label(string text, double size = 13, bool strong = false, string color = "#192A2D")
@@ -387,14 +387,14 @@ internal sealed partial class WorkspaceWindow : Window
             new TextBlock { Text = "W", Foreground = Brushes.White, FontFamily = new FontFamily("Segoe UI"), FontSize = 24, FontWeight = FontWeights.Bold,
                 TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center } };
         emblem.SetResourceReference(Border.BackgroundProperty, "Accent");
-        var word = Label("Webrige", 19, true);
+        var word = Label("WeBridge", 19, true);
         word.Margin = new Thickness(10, 7, 0, 0);
         var brand = Row(emblem, word);
         brand.Margin = new Thickness(5, 0, 0, 34);
         DockPanel.SetDock(brand, Dock.Top);
         sidebar.Children.Add(brand);
         int versionParts = RunningVersion.Revision > 0 ? 4 : 3;
-        var version = Label("Webrige  " + RunningVersion.ToString(versionParts), 11, false, "#A7C6BF");
+        var version = Label("WeBridge  " + RunningVersion.ToString(versionParts), 11, false, "#A7C6BF");
         version.Margin = new Thickness(10, 0, 0, 0);
         DockPanel.SetDock(version, Dock.Bottom);
         sidebar.Children.Add(version);
@@ -642,7 +642,7 @@ internal sealed partial class WorkspaceWindow : Window
         card.Children.Add(customPanel);
         var fullPrompt = Editor(Text(current, "fullPrompt"), true, 260);
         var customName = Editor(Text(current, "fullPromptLabel", startsCustom ? Text(current, "label") : ""), false);
-        customPanel.Children.Add(Label("在这里写完整的人设。Webrige 会在前面加上工具和权限规则。", 12, false, "#617A75"));
+        customPanel.Children.Add(Label("在这里写完整的人设。WeBridge 会在前面加上工具和权限规则。", 12, false, "#617A75"));
         Field(customPanel, "自定义提示词", fullPrompt);
         Field(customPanel, "预设名称（可选）", customName);
         System.Action updateMode = delegate
@@ -814,7 +814,7 @@ internal sealed partial class WorkspaceWindow : Window
             {
                 if (hadPersona) settings["persona"] = previous;
                 else settings.Remove("persona");
-                feedback.Text = "保存失败，请检查 Webrige 的本地目录权限。";
+                feedback.Text = "保存失败，请检查 WeBridge 的本地目录权限。";
                 return;
             }
             savedDraft = json.Serialize(fields);
@@ -1474,7 +1474,7 @@ internal sealed partial class WorkspaceWindow : Window
             if (Save()) marker.Text = "已更新该会话的长期记忆。";
         }, "AccentAction"), Action("清空此处聊天记录", delegate
         {
-            if (MessageBox.Show(this, "清空 Webrige 中这个会话的历史，并从新的 Harness 会话继续？", "清空聊天记录", MessageBoxButton.YesNo) == MessageBoxResult.Yes)
+            if (MessageBox.Show(this, "清空 WeBridge 中这个会话的历史，并从新的 Harness 会话继续？", "清空聊天记录", MessageBoxButton.YesNo) == MessageBoxResult.Yes)
                 Send(Record("type", "forget", "chat", historyChat));
         })), Gap(6), marker)));
         RenderHistory(historyChat);
@@ -1518,9 +1518,9 @@ internal sealed partial class WorkspaceWindow : Window
         {
             workspaces.Items.Clear();
             string engine = Selected(enginePicker);
-            workspaces.Items.Add(Choice("", engine == "workbuddy" ? "Webrige 专用 WorkBuddy 工作区"
-                : engine == "doubao" ? "Webrige 专用豆包工作区"
-                : EditingCodex ? "Webrige 专用 Codex 工作区" : "跟随 Harness 默认工作区"));
+            workspaces.Items.Add(Choice("", engine == "workbuddy" ? "WeBridge 专用 WorkBuddy 工作区"
+                : engine == "doubao" ? "WeBridge 专用豆包工作区"
+                : EditingCodex ? "WeBridge 专用 Codex 工作区" : "跟随 Harness 默认工作区"));
             workspaceLabel.Text = EditingDesktopApp ? "附件与成果工作区" : "工作区";
             string saved = Text(settings, WorkspaceKey);
             if (!EditingDesktopApp && !EditingCodex)
@@ -1652,7 +1652,7 @@ internal sealed partial class WorkspaceWindow : Window
         if (service != null) return;
         if (!VerifyRuntime(false))
         {
-            Log("Python 运行库不完整。请从完整的 Webrige 安装目录启动，或重新安装。");
+            Log("Python 运行库不完整。请从完整的 WeBridge 安装目录启动，或重新安装。");
             engineStatus = "运行库不完整";
             Status();
             return;
@@ -1679,14 +1679,14 @@ internal sealed partial class WorkspaceWindow : Window
             {
                 if (service != child) return;
                 service = null; child.Dispose(); SetBridgeState("stopped"); Status();
-                if (!closing) Log("Webrige 本地服务已停止。");
+                if (!closing) Log("WeBridge 本地服务已停止。");
             })); };
             child.Start();
             service = child;
             child.BeginOutputReadLine();
             child.BeginErrorReadLine();
         }
-        catch (Exception) { Log("无法启动本地服务，请重新安装 Webrige。"); }
+        catch (Exception) { Log("无法启动本地服务，请重新安装 WeBridge。"); }
     }
 
     private bool Send(Dictionary<string, object> command, bool showError = true)

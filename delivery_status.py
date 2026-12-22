@@ -16,12 +16,12 @@ STATES = {'queued': '待发送', 'sending': '发送中', 'sent': '微信已确�
 KINDS = {'reply': '文字', 'file': '文件', 'voice': '语音', 'file_feedback': '文件状态提示',
          'engine_feedback': '引擎状态提示', 'sticker': '表情包'}
 NOTES = {
-    'restricted_desktop': '当前桥接的 Windows 权限低于普通桌面，无法可靠操作微信。请退出 Webrige，从安装目录直接打开后重试。',
+    'restricted_desktop': '当前桥接的 Windows 权限低于普通桌面，无法可靠操作微信。请退出 WeBridge，从安装目录直接打开后重试。',
     'wechat_obscured': '微信账号已核验，但会话标题或输入框被遮挡，未执行发送。请让微信主窗口完整显示在前台。',
     'wechat_draft_present': '微信目标会话中已有草稿，已保留原文，本条未发出。请先处理草稿。',
     'wechat_editor_unverified': '无法确认微信输入框为空，已停止粘贴。请检查目标会话里是否有未发送的文字、引用或附件。',
     'file_policy_changed': '发送文件前会话权限或任务状态已改变，已取消。',
-    'wechat_pointer_failed': '微信前台点击失败，请检查微信和 Webrige 是否均以普通权限运行。',
+    'wechat_pointer_failed': '微信前台点击失败，请检查微信和 WeBridge 是否均以普通权限运行。',
     'file_composer_unavailable': '已核验微信账号，但未能确认目标会话或空输入框，文件未粘贴。',
     'window_not_ready': '回传文件失败，已绑定的微信窗口没有切到前台。',
     'uia_foreground_unavailable': '回复已生成，但绑定的微信窗口未进入前台，本次未发送。',
@@ -33,7 +33,7 @@ NOTES = {
     'uia_target_unverified': '未能核对目标聊天，请确认微信中能找到该联系人或群聊。',
     'uia_foreground_lost': '需要前台的发送阶段微信没有保持前台，本次未发送。',
     'uia_tree_not_ready': '已核验微信账号，但窗口没有提供可用的聊天控件。本条未粘贴、未发送。收到新消息后会重新检查控件。',
-    'file_paste_empty': '粘贴文件后微信输入框仍为空，未按发送。请核对会话并检查微信和 Webrige 的运行权限。',
+    'file_paste_empty': '粘贴文件后微信输入框仍为空，未按发送。请核对会话并检查微信和 WeBridge 的运行权限。',
     'file_paste_unverified': '粘贴后无法核对微信会话或附件，未确认发送。请检查输入框和发出记录，不会自动重发。',
     'receipt_unavailable': '微信回执暂时不可用，请核对原会话和草稿，不会自动重发。',
     'receipt_missing': '未找到唯一对应的微信发出记录，请先核对原会话，不会自动重发。',

@@ -566,7 +566,7 @@ class WindowsApp:
         if not cleared:
             self.uia.SendKeys('{Ctrl}a{Delete}', waitTime=0.15)
         if self.editor_text(editor):
-            raise AcpError(f'{self.label}未能清除 Webrige 上轮的失败草稿。')
+            raise AcpError(f'{self.label}未能清除 WeBridge 上轮的失败草稿。')
         return draft
 
     def open_new(self, doc, task, owns_draft=lambda _: False):
@@ -978,7 +978,7 @@ class WindowsApp:
             if self.editor_text(editor):
                 raise AcpError(f'{self.label}输入框出现了已有草稿，这次没有提交任务。')
             if not attachments and not remember_draft(prompt):
-                raise AcpError('无法记录 Webrige 草稿归属，本轮未输入。')
+                raise AcpError('无法记录 WeBridge 草稿归属，本轮未输入。')
             self.paste_text(editor, prompt)
             editor, _ = self.composer(self.document())
             draft = self.editor_text(editor)
@@ -988,7 +988,7 @@ class WindowsApp:
         if not draft_matches(draft, prompt, token):
             raise AcpError(f'未核验{self.label}草稿，这次没有提交任务。')
         if not attachments and not remember_draft(draft):
-            raise AcpError('无法更新 Webrige 草稿归属，本轮未提交。')
+            raise AcpError('无法更新 WeBridge 草稿归属，本轮未提交。')
         if not self.focused(editor):
             self.focus(editor)
             verify_destination()

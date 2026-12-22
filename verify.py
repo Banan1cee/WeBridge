@@ -1619,7 +1619,7 @@ class Verification(unittest.TestCase):
         self.service.desktop(command)
         job = self.request('/api/reminders/due')['items'][0]
         self.assertEqual(job['wxid'], 'filehelper')
-        self.assertRegex(job['text'], r'^Webrige 发送测试 \d{6}-[0-9a-f]{6}$')
+        self.assertRegex(job['text'], r'^WeBridge 发送测试 \d{6}-[0-9a-f]{6}$')
         self.assertTrue(allowed('filehelper'))
         self.assertFalse(allowed('other'))
         self.request('/api/reminders/ack', {'id':job['id'], 'ok':True})
@@ -2666,7 +2666,7 @@ with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
         self.assertEqual(sent['text'], '本机 CPU 型号：Webrige Fixture Processor')
         text, system, _, context = self.harness.turns[0]
         self.assertEqual(text, '告诉我这台电脑的 CPU 型号')
-        self.assertTrue(system.startswith('【Webrige 的真实身份和工具规则'))
+        self.assertTrue(system.startswith('【WeBridge 的真实身份和工具规则'))
         self.assertIn('computer_info', system)
         self.assertTrue(system.endswith('【用户自定义人设】\n' + custom_prompt))
         self.assertNotIn('旧预设', system + context)

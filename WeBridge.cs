@@ -19,7 +19,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("WeBridge")]
 [assembly: System.Reflection.AssemblyProduct("WeBridge")]
-[assembly: System.Reflection.AssemblyVersion("1.3.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.3.1.0")]
 
 internal static class Program
 {
@@ -138,9 +138,9 @@ internal sealed partial class WorkspaceWindow : Window
             Resources.MergedDictionaries.Add((ResourceDictionary)XamlReader.Load(file));
         Title = "WeBridge";
         Width = 1140;
-        Height = 790;
+        Height = Math.Min(790, SystemParameters.WorkArea.Height);
         MinWidth = 900;
-        MinHeight = 650;
+        MinHeight = Math.Min(650, SystemParameters.WorkArea.Height);
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         FontFamily = new FontFamily("Microsoft YaHei UI, Segoe UI");
         FontSize = 13;
@@ -150,10 +150,10 @@ internal sealed partial class WorkspaceWindow : Window
         if (!testing) LoadSettings();
         ApplyAppearance(Text(settings, ThemeSetting) == "dark");
         Background = Brush("#F2F7F5");
-        Content = Shell();
-        string selected = Environment.GetEnvironmentVariable("WEBRIGE_UI_RENDER_PAGE");
-        Navigate(selected != null && pages.ContainsKey(selected) ? selected : "home");
-        if (!testing) Loaded += delegate { StartService(); CheckReleaseInformation(); };
+        if (testing || HasAcknowledgedNotice(NoticeFile))
+            OpenWorkspace(testing);
+        else
+            Content = WelcomeNotice();
         Closing += delegate(object sender, System.ComponentModel.CancelEventArgs args)
         {
             if (!handingOffUpdate && currentPage == "persona" && !ConfirmDiscardPersona())
@@ -164,6 +164,22 @@ internal sealed partial class WorkspaceWindow : Window
             if (updateDownload != null) updateDownload.Cancel();
             StopService();
         };
+    }
+
+    private void OpenWorkspace(bool testing)
+    {
+        Content = Shell();
+        string selected = Environment.GetEnvironmentVariable("WEBRIGE_UI_RENDER_PAGE");
+        Navigate(selected != null && pages.ContainsKey(selected) ? selected : "home");
+        if (testing) return;
+        if (IsLoaded) StartWorkspace();
+        else Loaded += delegate { StartWorkspace(); };
+    }
+
+    private void StartWorkspace()
+    {
+        StartService();
+        CheckReleaseInformation();
     }
 
     internal static bool VerifyRuntime(bool runPython)
@@ -225,6 +241,7 @@ internal sealed partial class WorkspaceWindow : Window
         diagnosticHint = "";
         VerifyReleaseFeatures();
         VerifyAppearance();
+        VerifyOnboarding();
         string selected = Environment.GetEnvironmentVariable("WEBRIGE_UI_RENDER_PAGE");
         Navigate(selected != null && pages.ContainsKey(selected) ? selected : "home");
         var visual = (UIElement)Content;
@@ -420,7 +437,17 @@ internal sealed partial class WorkspaceWindow : Window
             navigation[key] = nav;
             entries.Children.Add(nav);
         }
-        sidebar.Children.Add(entries);
+        var menu = new ScrollViewer { Content = entries, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                                      HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        menu.SizeChanged += delegate {
+            bool compact = menu.ActualHeight < navigation.Count * 47;
+            foreach (var nav in navigation.Values)
+            {
+                nav.MinHeight = compact ? 36 : 42;
+                nav.Margin = new Thickness(0, 0, 0, compact ? 2 : 5);
+            }
+        };
+        sidebar.Children.Add(menu);
         word.Foreground = Brush("#F2F8F6");
         var rail = new LinearGradientBrush(Color.FromRgb(18, 58, 60), Color.FromRgb(17, 34, 45), 78);
         shell.Children.Add(new Border { Background = rail, Child = sidebar, Margin = new Thickness(12,12,0,12),
@@ -433,7 +460,7 @@ internal sealed partial class WorkspaceWindow : Window
         topState.VerticalAlignment = VerticalAlignment.Center;
         var station = new Border { CornerRadius = new CornerRadius(14), Background = Brush("#E2F2EB"), Padding = new Thickness(10, 5, 10, 5),
                                    Child = topState, VerticalAlignment = VerticalAlignment.Center };
-        var topActions = Row(station, AnnouncementButton(), ThemeButton());
+        var topActions = Row(station, GuideButton(), AnnouncementButton(), ThemeButton());
         topActions.VerticalAlignment = VerticalAlignment.Center;
         DockPanel.SetDock(topActions, Dock.Right);
         header.Children.Add(topActions);
@@ -1655,7 +1682,7 @@ internal sealed partial class WorkspaceWindow : Window
 
     private void StartService()
     {
-        if (service != null) return;
+        if (testingAppearance || service != null) return;
         if (!VerifyRuntime(false))
         {
             Log("Python 运行库不完整。请从完整的 WeBridge 安装目录启动，或重新安装。");

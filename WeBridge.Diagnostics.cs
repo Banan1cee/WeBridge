@@ -66,6 +66,7 @@ internal sealed partial class WorkspaceWindow
         }));
         diagnosticHintText = Label(diagnosticHint, 12, false, "#52686B");
         page.Children.Add(Card(Column(toolbar, Gap(6), diagnosticHintText)));
+        page.Children.Add(FrequentlyAskedQuestions());
 
         diagnosticCheckList = new StackPanel();
         diagnosticLogList = new ListBox { Height = 540, BorderThickness = new Thickness(0),

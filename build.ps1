@@ -47,7 +47,7 @@ try {
     $cscRoot = Split-Path $compiler -Parent
     $refs = @('WPF\PresentationCore.dll','WPF\PresentationFramework.dll','WPF\WindowsBase.dll','System.Xaml.dll') |
         ForEach-Object { '/reference:' + (Join-Path $cscRoot $_) }
-    & $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll @refs /win32icon:WeBridge.ico "/out:$program" WeBridge.cs WeBridge.Settings.cs WeBridge.Diagnostics.cs WeBridge.Release.cs WeBridge.Appearance.cs
+    & $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll @refs /win32icon:WeBridge.ico "/out:$program" WeBridge.cs WeBridge.Settings.cs WeBridge.Diagnostics.cs WeBridge.Release.cs WeBridge.Appearance.cs WeBridge.Help.cs
     if ($LASTEXITCODE -ne 0) { throw 'Could not compile WeBridge.exe.' }
     $bridgeSource = Join-Path $sourceRoot 'transport-source'
     foreach ($folder in @('bridge','examples')) {

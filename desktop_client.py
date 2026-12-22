@@ -115,10 +115,21 @@ EFFORT_LEVELS = frozenset({'关', '关闭', '无', '低', '中', '高', '极高'
                           'off', 'low', 'medium', 'high', 'max', 'xhigh', 'ultra'})
 
 
+_INSTALLED_APPS = {}
+
+
 def installed_app(key):
     label, binary = APPS[key]
     if os.name != 'nt':
         return None
+    cached = _INSTALLED_APPS.get(key)
+    if cached is not None and cached.is_file():
+        return cached
+    names = {binary}
+    if key == 'workbuddy':
+        # 5.12+ 的 WorkBuddy 把 Electron 主体改名为 WorkBuddy-app.exe，
+        # 快捷方式仍指向启动器 WorkBuddy.exe；直接指向主体的快捷方式也要认。
+        names.add('workbuddy-app.exe')
     shell = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
     script = r"""
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -136,19 +147,28 @@ foreach ($root in $roots) {
     try:
         result = subprocess.run([str(shell), '-NoLogo', '-NoProfile', '-NonInteractive',
                                  '-EncodedCommand', b64encode(script.encode('utf-16-le')).decode('ascii')],
-                                capture_output=True, encoding='utf-8-sig', errors='replace', timeout=8,
+                                capture_output=True, encoding='utf-8-sig', errors='replace', timeout=20,
                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         for line in result.stdout.splitlines():
             path = Path(line.strip())
-            names = {binary}
-            if key == 'workbuddy':
-                # 5.12+ 的 WorkBuddy 把 Electron 主体改名为 WorkBuddy-app.exe，
-                # 快捷方式仍指向启动器 WorkBuddy.exe；直接指向主体的快捷方式也要认。
-                names.add('workbuddy-app.exe')
             if path.is_absolute() and path.name.casefold() in names and path.is_file():
-                return path.resolve(strict=True)
+                found = path.resolve(strict=True)
+                _INSTALLED_APPS[key] = found
+                return found
     except (OSError, subprocess.SubprocessError):
-        return None
+        pass
+    # 机器繁忙时 PowerShell 冷启动可能超时；客户端已经开着就按运行中的进程定位。
+    try:
+        import psutil
+        for proc in psutil.process_iter(['exe']):
+            exe = proc.info.get('exe') or ''
+            if exe and Path(exe).name.casefold() in names:
+                found = Path(exe).resolve(strict=True)
+                if found.is_file():
+                    _INSTALLED_APPS[key] = found
+                    return found
+    except Exception:
+        pass
     return None
 
 

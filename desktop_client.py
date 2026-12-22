@@ -36,7 +36,7 @@ ARTIFACT_SUFFIX = '(?:' + '|'.join(sorted(s[1:] for s in ARTIFACT_EXTENSIONS)) +
 ARTIFACT_NAME = re.compile(r'[^\\/:*?"<>|\x00-\x1f]{1,150}\.' + ARTIFACT_SUFFIX, re.I)
 IMAGE_COPY = re.compile(r'复制(?:图片|图像|原图)|Copy image', re.I)
 ARTIFACT_DOWNLOAD = re.compile(r'下载(?:图片|原图|文件|附件)?|保存(?:图片|到本地)|Download(?: image| file| original)?', re.I)
-REQUEST_MARKER = re.compile(r'^WEBRIGE-REQUEST-([a-f0-9]{12})(?:\s|$)')
+TASK_MARKERS = ('WEBRIDGE', 'WEBRIGE')  # Older desktop chats and saved drafts remain readable.
 SESSION_TOKEN = re.compile(r'[a-f0-9]{12}')
 DOUBAO_CHAT_ID = re.compile(r'conversation_[0-9]+')
 WAIT_SECONDS = 150
@@ -165,20 +165,24 @@ def expected_artifacts(text, attachments):
 
 def result_text(lines, token):
     rendered = [line.strip() for item in lines for line in item.splitlines()]
-    start = f'WEBRIGE-RESULT-{token}'
-    end = f'WEBRIGE-DONE-{token}'
+    starts = {f'{prefix}-RESULT-{token}': prefix for prefix in TASK_MARKERS}
+    ends = {f'{prefix}-DONE-{token}': prefix for prefix in TASK_MARKERS}
     # The app can fold or virtualize the sent prompt while showing the answer.
     # Only the answer may contain the random result markers as complete lines.
     markers = [line.strip('`').strip() for line in rendered]
-    if markers.count(start) != 1 or markers.count(end) != 1:
+    firsts = [index for index, line in enumerate(markers) if line in starts]
+    lasts = [index for index, line in enumerate(markers) if line in ends]
+    if len(firsts) != 1 or len(lasts) != 1:
         return ''
-    first, last = markers.index(start), markers.index(end)
+    first, last = firsts[0], lasts[0]
+    if first >= last or starts[markers[first]] != ends[markers[last]]:
+        return ''
     return '\n'.join(rendered[first + 1:last]).strip()
 
 
 def submitted_request(lines, token):
-    marker = f'WEBRIGE-REQUEST-{token}'
-    return any(line.strip().strip('`') == marker for item in lines for line in item.splitlines())
+    markers = {f'{prefix}-REQUEST-{token}' for prefix in TASK_MARKERS}
+    return any(line.strip().strip('`') in markers for item in lines for line in item.splitlines())
 
 
 def saved_session(value):
@@ -193,7 +197,7 @@ def saved_session(value):
 
 def draft_fingerprint(text):
     # WorkBuddy 新任务模式会把首行当标题，标记不一定在开头，按子串找。
-    match = re.search(r'WEBRIGE-(?:REQUEST|RESULT)-([a-f0-9]{12})', text or '')
+    match = re.search(r'WEBRID?GE-(?:REQUEST|RESULT)-([a-f0-9]{12})', text or '')
     if not match:
         return None
     normalized = text.replace('\r\n', '\n').replace('\r', '\n').strip()
@@ -204,12 +208,12 @@ def draft_matches(draft, prompt, token, *, title_removed=False):
     def compact(text):
         return ''.join(text.replace('\ufeff', '').replace('\u200b', '').split())
 
-    prefix = f'WEBRIGE-REQUEST-{token}'
-    if not prompt.startswith(prefix):
+    prefixes = tuple(f'{name}-REQUEST-{token}' for name in TASK_MARKERS)
+    if not prompt.startswith(prefixes):
         return False
     marker, _, body = prompt.partition('\n')
     candidate = compact(draft)
-    return candidate == compact(prompt) or (title_removed and marker == prefix and bool(body)
+    return candidate == compact(prompt) or (title_removed and marker in prefixes and bool(body)
                                             and candidate == compact(body))
 
 
@@ -876,7 +880,7 @@ class WindowsApp:
         """整段粘贴；超过客户端单次粘贴上限时切片粘贴。
 
         WorkBuddy 5.11 单次粘贴超过约 3 千字会把正文折叠成一个
-        「WEBRIGE-RE...」摘要块，输入框里就读不到完整请求，草稿核验必然失败。
+        「WEBRIDGE-RE...」摘要块，输入框里就读不到完整请求，草稿核验必然失败。
         分片粘贴实测 6 千多字仍然原样落在输入框里。
         """
         limit = int(getattr(self, 'paste_limit', 0) or 0)
@@ -1012,13 +1016,14 @@ class WindowsApp:
     def turn_artifact(self, doc, token, prefix, expected):
         """Locate one native result after the end of our submitted request."""
         nodes = self.controls(doc, include_offscreen=True)
-        boundary = 'WEBRIGE-INPUT-END-' + token
+        boundary = 'WEBRIDGE-INPUT-END-' + token
         anchors = [i for i, node in enumerate(nodes)
                    if node.ControlTypeName == 'TextControl' and (node.Name or '').strip().endswith(boundary)]
         if len(anchors) != 1:
             return None
         after = nodes[anchors[0] + 1:]
-        if any(node.ControlTypeName == 'TextControl' and 'WEBRIGE-REQUEST-' in (node.Name or '')
+        if any(node.ControlTypeName == 'TextControl'
+               and re.search(r'\bWEBRID?GE-REQUEST-', node.Name or '')
                for node in after):
             return None
         actions = {}
@@ -1393,7 +1398,7 @@ class DesktopApp:
             attachments = [dict(item, name=Path(item['path']).name) for item in attachments
                            if item.get('inline_only') and item['mime'].startswith('image/')]
         token = secrets.token_hex(6)
-        prefix = 'webrige-' + token
+        prefix = 'webridge-' + token
         output = settings.get('taskOutput') if allow_files else None
         wants_file = bool(output and not STOP.search(text) and settings.get('returnFile', bool(SEND.search(text)))
                           and (attachments or re.search(r'文件|附件|图片|照片|截图|文档|表格|报告|压缩包|打包|幻灯片|'
@@ -1489,12 +1494,12 @@ class DesktopApp:
                     panel.configure(self.key, task, model, effort)
                 if restricted:
                     panel.verify_doubao_chat()
-                request = (f'WEBRIGE-REQUEST-{token}\n' + (system + '\n\n' if not restored else '')
+                request = (f'WEBRIDGE-REQUEST-{token}\n' + (system + '\n\n' if not restored else '')
                            + '仅使用当前 App 的授权工具和所提供的文件。禁止操作系统设置、磁盘或其他会话。\n'
                            + context(new=not restored) + '\n' + sources + artifact + '\n当前任务：\n' + text
-                           + f'\n\n首行 WEBRIGE-RESULT-{token}，末行 WEBRIGE-DONE-{token}，正文写在两行之间。')
+                           + f'\n\n首行 WEBRIDGE-RESULT-{token}，末行 WEBRIDGE-DONE-{token}，正文写在两行之间。')
                 if wants_file:
-                    request += f'\n若直接交付文件或图片，可省略回复标记。下行是请求结束标记，不要复述。\nWEBRIGE-INPUT-END-{token}'
+                    request += f'\n若直接交付文件或图片，可省略回复标记。下行是请求结束标记，不要复述。\nWEBRIDGE-INPUT-END-{token}'
                 existing = set(Path(output).glob('*')) if workbuddy and wants_file else set()
                 submitted_at = time.time_ns() if wants_file else 0
                 panel.stage(request, token, () if workbuddy else attachments, active, can_submit, self.remember_draft,

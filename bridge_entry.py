@@ -1,4 +1,4 @@
-"""Connect the packaged Windows transport to Webrige's local service."""
+"""Connect the packaged Windows transport to WeBridge's local service."""
 
 import os
 import json
@@ -39,7 +39,7 @@ bridge.WEBRIGE_REQUIRE_WINDOW_OWNERSHIP = True
 
 
 # The original bridge paths derive from the installation root. Its mutable files
-# belong to this user's Webrige directory instead.
+# belong to this user's WeBridge directory instead.
 bridge.CONFIG_PATH = str(DATA / 'config.json')
 bridge.bridge_config.configure(ROOT, bridge.CONFIG_PATH)
 bridge.bridge_log.configure(log_file=str(DATA / 'transport.log'), boot_log=str(DATA / 'transport-boot.log'), level='info')
@@ -49,7 +49,7 @@ bridge.LOG_FILE = str(DATA / 'transport.log')
 bridge.SKIP_OLDER_THAN = 0
 bridge.voice_runtime = lambda cfg=None: asr_runtime(STATE, settings_at(SETTINGS))
 if not bridge.reload_config():
-    raise RuntimeError('Webrige 传输配置无法加载。')
+    raise RuntimeError('WeBridge 传输配置无法加载。')
 
 
 class DisabledMoments:
@@ -66,7 +66,7 @@ class DisabledMoments:
 moments.MomentsReader = DisabledMoments
 
 
-class WebrigeBridge(BridgeRuntime):
+class WeBridge(BridgeRuntime):
     def delivery_progress(self, phase):
         """Only report stage names. Never retry an input because reporting failed."""
         from runtime_kernel_api import KernelApiError
@@ -90,7 +90,7 @@ class WebrigeBridge(BridgeRuntime):
             db.execute('PRAGMA secure_delete=ON')
             expired = db.execute('DELETE FROM inbox WHERE created < ?', (time.time() - 86400,)).rowcount
             if expired:
-                print(f'WEBRIGE: 已过期的未接收消息 {expired} 条，未自动重放。', flush=True)
+                print(f'WEBRIDGE: 已过期的未接收消息 {expired} 条，未自动重放。', flush=True)
         self.uia_activity = threading.Event()
         self.retry_wake = threading.Event()
         self.post_lock = threading.Lock()
@@ -126,7 +126,7 @@ class WebrigeBridge(BridgeRuntime):
                     api = KernelApi(bridge.LOCAL_HTTP, self.bot_url.rsplit('/webhook', 1)[0], self.token)
                     api.post('/api/wechat/history', json={'account': self.me, 'chat': chat, 'items': items})
             except Exception as exc:
-                print('WEBRIGE: 未能补录最近群消息 ' + type(exc).__name__, flush=True)
+                print('WEBRIDGE: 未能补录最近群消息 ' + type(exc).__name__, flush=True)
 
     def retry_pending(self):
         while True:
@@ -134,7 +134,7 @@ class WebrigeBridge(BridgeRuntime):
             try:
                 self.flush_pending()
             except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
-                print('WEBRIGE: 微信收件队列异常 ' + type(exc).__name__, flush=True)
+                print('WEBRIDGE: 微信收件队列异常 ' + type(exc).__name__, flush=True)
             self.retry_wake.wait(5)
 
     def flush_pending(self):
@@ -346,7 +346,7 @@ class WebrigeBridge(BridgeRuntime):
                 if attachment:
                     content = '收到微信' + ('图片' if kind == 'image' else '文件') + '附件。'
                 else:
-                    print('WEBRIGE: 附件读取未完成，请确认微信已下载对应消息。', flush=True)
+                    print('WEBRIDGE: 附件读取未完成，请确认微信已下载对应消息。', flush=True)
                     if mention_required and kind != 'file':
                         return
                     content = '微信收到了附件消息，但没有取得文件。请在电脑微信完成下载，再引用原消息追问。'
@@ -443,7 +443,7 @@ class WebrigeBridge(BridgeRuntime):
             db.execute('INSERT OR IGNORE INTO inbox VALUES(?,?,?)',
                        (payload['msg_id'], json.dumps(payload, ensure_ascii=False), int(time.time())))
         if kind == 'file' and allowed:
-            print('WEBRIGE: 微信文件已入队，' + ('已取得原件。' if attachment else '未取得原件。'), flush=True)
+            print('WEBRIDGE: 微信文件已入队，' + ('已取得原件。' if attachment else '未取得原件。'), flush=True)
         self.retry_wake.set()
 
     def care_watch(self):
@@ -465,7 +465,7 @@ class WebrigeBridge(BridgeRuntime):
                     bridge.LOCAL_HTTP.post(base + '/api/wechat/contacts/sync', json=data, timeout=15,
                                            headers={'x-bot-token': self.token, 'x-whale-bridge': '1'})
             except Exception as error:
-                print('WEBRIGE: 会话列表读取失败（' + type(error).__name__ + '）', flush=True)
+                print('WEBRIDGE: 会话列表读取失败（' + type(error).__name__ + '）', flush=True)
             time.sleep(15)
 
     def sticker_test_loop(self):
@@ -492,7 +492,7 @@ class WebrigeBridge(BridgeRuntime):
             except KernelApiError:
                 if not attempt:
                     time.sleep(.2)
-        print('WEBRIGE: 内核两次未确认本次发送权限，本次未放行。', flush=True)
+        print('WEBRIDGE: 内核两次未确认本次发送权限，本次未放行。', flush=True)
         return False
 
     def publish_moment(self, identifier, text):
@@ -512,7 +512,7 @@ class WebrigeBridge(BridgeRuntime):
                     return 'failed'
                 status, reason = publish_isolated(self, {'text': text, 'manual': True}, allowed, bridge.log)
                 if reason and reason.isascii() and reason.replace('_', '').isalnum():
-                    print('WEBRIGE: 朋友圈回执 ' + status + ' / ' + reason, flush=True)
+                    print('WEBRIDGE: 朋友圈回执 ' + status + ' / ' + reason, flush=True)
                 return status
 
     def start_reminder_watch(self):
@@ -559,7 +559,7 @@ class WebrigeBridge(BridgeRuntime):
                     reason = result.get('reason', '')
                     if not reason and status == 'cancelled':
                         reason = 'file_policy_changed'
-                    print('WEBRIGE: 文件发送回执 ' + status + (' / ' + reason if reason else ''), flush=True)
+                    print('WEBRIDGE: 文件发送回执 ' + status + (' / ' + reason if reason else ''), flush=True)
                     if status == 'unconfirmed':
                         return SendResult('uncertain', reason if reason in ('file_paste_empty', 'file_paste_unverified')
                                           else 'file_unconfirmed', True)
@@ -649,7 +649,7 @@ class WebrigeBridge(BridgeRuntime):
             with UIAutomationInitializerInThread():
                 runner.run()
 
-        threading.Thread(target=run_deliveries, daemon=True, name='webrige-delivery').start()
+        threading.Thread(target=run_deliveries, daemon=True, name='webridge-delivery').start()
         return runner
 
 
@@ -662,8 +662,8 @@ if __name__ == '__main__':
             _thread.interrupt_main()
 
     threading.Thread(target=watch_stop, daemon=True).start()
-    print('WEBRIGE: 正在检测微信桌面客户端。', flush=True)
+    print('WEBRIDGE: 正在检测微信桌面客户端。', flush=True)
     try:
-        raise SystemExit(WebrigeBridge().start() or 0)
+        raise SystemExit(WeBridge().start() or 0)
     except KeyboardInterrupt:
         pass

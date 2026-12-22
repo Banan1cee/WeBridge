@@ -444,7 +444,9 @@ class Harness:
         mode = 'read-only' if settings.get('permission') == 'read-only' else 'workspace-write'
         scope = settings.get('capability', 'owner')
         binding_text = getattr(system, 'binding_text', system)
-        tools_stamp = [hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
+        # Display-only product name changes should not invalidate native sessions.
+        tools_stamp = [hashlib.sha256(Path(__file__).with_name(name).read_bytes()
+                                      .replace(b'WeBridge', b'Webrige')).hexdigest()
                        for name in ('wechat_tools.py', 'harness_permissions.mjs')]
         stamp = hashlib.sha256(json.dumps([executable, workspace, binding_text, settings.get('persona'), self.provider, model, mode, scope, tools_stamp],
                                          ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()
@@ -452,7 +454,7 @@ class Harness:
         if self.client and self.signature == signature and self.client.child.poll() is None:
             return workspace, stamp
         self.close()
-        patch = self.state / 'webrige-harness.json'
+        patch = self.state / 'webridge-harness.json'
         guard = Path(__file__).with_name('harness_permissions.mjs').resolve(strict=True)
         rows = [{'id': 'acp', 'config': {'provider': self.provider, 'model': model}},
                 {'id': 'system-prompt', 'config': {'personaPrefix': system}},
@@ -478,11 +480,11 @@ class Harness:
         self.client = AcpClient(process, self.stopping, self.on_event, self.permissions)
         try:
             initialized = self.client.call('initialize', {'protocolVersion': 1, 'clientCapabilities': {},
-                                                          'clientInfo': {'name': 'Webrige', 'version': '1.0'}})
+                                                          'clientInfo': {'name': 'WeBridge', 'version': '1.0'}})
             self.client.inline_images = (initialized.get('agentCapabilities', {}).get('promptCapabilities', {})
                                          .get('image') is True)
             if not self.client.policy_ready.wait(3):
-                raise AcpError('Harness 未能加载 Webrige 的工具授权规则。请检查 Harness 版本。')
+                raise AcpError('Harness 未能加载 WeBridge 的工具授权规则。请检查 Harness 版本。')
         except BaseException:
             self.close()
             raise

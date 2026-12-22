@@ -28,6 +28,8 @@ from attachments import authorized_folder, archive_attachment, library_matches, 
 
 
 PREVIEW = '@webrige-preview'
+TOOL_PATH = '/api/webridge/tool'
+TOOL_PATHS = frozenset({TOOL_PATH, '/api/webrige/tool'})
 MODES = ('auto', 'at')
 SCOPED_SEARCH_ENGINES = ('deepseek', 'doubao')
 APPROVAL_SECONDS = 120
@@ -1068,7 +1070,7 @@ class ConversationService:
                     request.direct = False
         if not attachment and not request.send:
             return None, []
-        destination = workspace / '.webrige' / ('turn-' + str(row['id']) + '-' + secrets.token_hex(6))
+        destination = workspace / '.webridge' / ('turn-' + str(row['id']) + '-' + secrets.token_hex(6))
         inputs = []
         if request.source:
             item = copy_attachment(request.source, request.root, destination / 'in')
@@ -1816,7 +1818,7 @@ class ConversationService:
                 return 409, {'ok': False}
             action = self.receive(data)
             return 200, {'ok': True, 'action': action or 'ignore'}
-        if method == 'POST' and path == '/api/webrige/tool':
+        if method == 'POST' and path in TOOL_PATHS:
             return 200, self.tool_action(data)
         if method == 'POST' and path == '/api/bridge/heartbeat':
             account = clean(data.get('account_wxid'), 180)

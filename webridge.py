@@ -1,4 +1,4 @@
-"""Webrige's local HTTP and desktop transport supervisor."""
+"""WeBridge's local HTTP and desktop transport supervisor."""
 
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 
 from acp_client import find_harness, harness_home, workspaces
 from codex_client import find_codex
-from conversation import ConversationService, Store, matches_token, settings_at
+from conversation import ConversationService, Store, TOOL_PATH, TOOL_PATHS, matches_token, settings_at
 from desktop_client import APPS, installed_app
 from engines import EngineRouter
 from media_features import asr_runtime, sync_voice
@@ -62,7 +62,7 @@ def start_http(service):
             if method == 'GET' and path == '/healthz':
                 self.respond(200, {'ok': True, 'up': True, 'service': 'whale-girl'})
                 return
-            token = service.token if path == '/api/webrige/tool' else service.bridge_binding[1]
+            token = service.token if path in TOOL_PATHS else service.bridge_binding[1]
             if not token or not matches_token(self.headers, token):
                 self.respond(403, {'ok': False})
                 return
@@ -78,7 +78,7 @@ def start_http(service):
                 except (ValueError, OSError):
                     self.respond(400, {'ok': False})
                     return
-            if path != '/api/webrige/tool' and token != service.bridge_binding[1]:
+            if path not in TOOL_PATHS and token != service.bridge_binding[1]:
                 self.respond(403, {'ok': False})
                 return
             self.respond(*service.route(method, path, data))
@@ -91,7 +91,7 @@ def start_http(service):
 
 def config_for_bridge(settings, token):
     return {'gateway': {'wechat': {'enabled': True, 'inboundToken': token}},
-            'persona': {'name': 'Webrige'},
+            'persona': {'name': 'WeBridge'},
             'wechat': {'dbDir': settings.get('wechatDirectory', ''), 'account': settings.get('wechatAccount', ''),
                        'accountGuard': True, 'backgroundSend': False, 'keyboardFallback': False,
                        'pipelineWorkers': 2, 'lowBatteryPercent': 0},
@@ -109,7 +109,7 @@ def start_transport(service, root, settings, port, stop_file):
     env.update(WHALE_BOT_URL=f'http://127.0.0.1:{port}/webhook/wechat', WHALE_CONTROL_STDIN='1',
                WHALE_PARENT_PID=str(os.getpid()), WEBRIGE_BRIDGE_DATA=str(data),
                WEBRIGE_STOP_FILE=str(stop_file), WEBRIGE_SETTINGS=str(service.settings_path),
-               WEBRIGE_STATE=str(root), WEBRIGE_VOICE_WORKER=str(ROOT / 'voice' / 'WebrigeVoice.exe'), PYTHONUTF8='1')
+               WEBRIGE_STATE=str(root), WEBRIGE_VOICE_WORKER=str(ROOT / 'voice' / 'WeBridgeVoice.exe'), PYTHONUTF8='1')
     child = subprocess.Popen([sys.executable, '-B', '-u', str(ROOT / 'bridge_entry.py')], cwd=ROOT,
                              env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              encoding='utf-8', errors='replace', creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -159,8 +159,8 @@ class BridgeSupervisor:
                 line = scrub(redact_secrets(line.rstrip('\r\n')))
                 if line:
                     output.handle(LogRecord('bridge', INFO, '', 0, line, (), None))
-                if line.startswith('WEBRIGE: '):
-                    self.service.emit('log', stage='transport', message=line[9:].strip())
+                if line.startswith(('WEBRIDGE: ', 'WEBRIGE: ')):
+                    self.service.emit('log', stage='transport', message=line.partition(':')[2].strip())
         finally:
             output.close()
         exit_code = child.wait()
@@ -267,7 +267,7 @@ def main():
             if event in ('log', 'bridge', 'error', 'tool') and 'message' in fields:
                 record['message'] = fields['message']
             try:
-                with log_lock, (log_dir / ('webrige-' + datetime.now().strftime('%Y-%m-%d') + '.jsonl')).open('a', encoding='utf-8') as log:
+                with log_lock, (log_dir / ('webridge-' + datetime.now().strftime('%Y-%m-%d') + '.jsonl')).open('a', encoding='utf-8') as log:
                     log.write(json.dumps(record, ensure_ascii=False) + '\n')
             except OSError:
                 pass
@@ -277,7 +277,7 @@ def main():
     service = ConversationService(secrets.token_hex(32), settings_path, store, report)
     server, http_worker = start_http(service)
     service.harness = EngineRouter(root, service.stop, report, service.permission, {
-        'WEBRIGE_TOOL_URL': f'http://127.0.0.1:{server.server_port}/api/webrige/tool',
+        'WEBRIGE_TOOL_URL': f'http://127.0.0.1:{server.server_port}{TOOL_PATH}',
         'WEBRIGE_TOOL_TOKEN': service.token,
     })
     worker = threading.Thread(target=service.work, daemon=True)
@@ -378,7 +378,7 @@ def main():
                     threading.Thread(target=check_audio, args=(request.get('path', ''),), daemon=True).start()
                 elif kind == 'voice_catalog':
                     try:
-                        result = subprocess.run([str(ROOT / 'voice' / 'WebrigeVoice.exe'), '--catalog'], capture_output=True,
+                        result = subprocess.run([str(ROOT / 'voice' / 'WeBridgeVoice.exe'), '--catalog'], capture_output=True,
                                                 timeout=10, check=True, encoding='utf-8',
                                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
                         emit('voice_catalog', **json.loads(result.stdout))
@@ -389,7 +389,7 @@ def main():
                         output = root / ('voice-preview-' + secrets.token_hex(8) + '.wav')
                         try:
                             sync_voice(root, settings_at(settings_path))
-                            worker_path = ROOT / 'voice' / 'WebrigeVoice.exe'
+                            worker_path = ROOT / 'voice' / 'WeBridgeVoice.exe'
                             result = subprocess.run([str(worker_path), '--preview', str(root / 'transport'), str(output)],
                                                     timeout=35, capture_output=True,
                                                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))

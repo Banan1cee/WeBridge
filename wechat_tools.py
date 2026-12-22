@@ -1,4 +1,4 @@
-"""Publish Webrige's scoped actions to an engine through MCP stdio."""
+"""Publish WeBridge's scoped actions to an engine through MCP stdio."""
 
 import json
 import os
@@ -17,7 +17,7 @@ TOOLS = [
     definition('library_send', '按明确的发送请求，将本轮搜索命中的资料发回当前聊天。', 'path', '本轮搜索结果中的相对路径'),
     {'name': 'pat', 'description': '按当前私聊联系人明确提出的请求，在当前微信私聊拍对方一下。',
      'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False}},
-    {'name': 'computer_info', 'description': '读取 Webrige 所在这台 Windows 电脑的实际 CPU 型号。只在用户询问 CPU 或处理器型号时调用。',
+    {'name': 'computer_info', 'description': '读取 WeBridge 所在这台 Windows 电脑的实际 CPU 型号。只在用户询问 CPU 或处理器型号时调用。',
      'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False}},
     definition('ocr', '用本机 Windows OCR 识别本轮微信图片上的文字。', 'path', '本轮微信图片附件的路径'),
     definition('send_file', '按当前聊天的请求发送已选文件或成果，已要求回传时无需再确认。只发送最终文件，禁止发送测试文件。', 'path', '本轮输出文件或原附件的路径'),

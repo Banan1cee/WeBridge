@@ -13,7 +13,7 @@ using System.Threading.Tasks;
 using System.Windows.Automation;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
-namespace WebrigeVoice;
+namespace WeBridgeVoice;
 public static class VoiceSendEngine
 {
  public static Uri Endpoint(string address) {

@@ -11,7 +11,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace WebrigeVoice;
+namespace WeBridgeVoice;
 
 public static class BreezeSpeech
 {

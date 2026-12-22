@@ -3,7 +3,7 @@ using System.Buffers.Binary;
 using System.IO;
 using System.Text;
 
-namespace WebrigeVoice;
+namespace WeBridgeVoice;
 
 public static class DownloadedWave
 {

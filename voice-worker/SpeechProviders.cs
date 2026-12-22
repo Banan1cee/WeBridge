@@ -10,7 +10,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace WebrigeVoice;
+namespace WeBridgeVoice;
 
 public sealed class SpeechProfile
 {
@@ -31,7 +31,7 @@ public static class SpeechProviders
     public const string DeepSeekModel = "deepseek-tts";
     public const string DeepSeekDefaultVoice = "stella";
     static readonly Lazy<BreezeSpeech.Choice[]> MiniMaxVoices = new(() => {
-        using var stream = typeof(SpeechProviders).Assembly.GetManifestResourceStream("WebrigeVoice.MiniMaxVoices.json");
+        using var stream = typeof(SpeechProviders).Assembly.GetManifestResourceStream("WeBridgeVoice.MiniMaxVoices.json");
         return JsonSerializer.Deserialize<BreezeSpeech.Choice[]>(stream);
     });
     public static readonly Provider[] All = {

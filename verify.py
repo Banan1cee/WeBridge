@@ -1,4 +1,4 @@
-"""Local tests for the Webrige conversation and transport contracts."""
+"""Local tests for the WeBridge conversation and transport contracts."""
 
 import json
 import os
@@ -16,11 +16,12 @@ from urllib.request import Request, urlopen
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent
+TEST_STAGE = os.environ.get('WEBRIDGE_TEST_STAGE') or os.environ.get('WEBRIGE_TEST_STAGE')
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'vendor'))
 from acp_client import TurnInterrupted, desktop_launcher, find_harness, workspaces
 from conversation import ConversationService, Store, TurnControl, PREVIEW
-from webrige import config_for_bridge, start_http
+from webridge import config_for_bridge, start_http
 from media_features import choose_sticker, choose_voice, sync_voice
 from reply_format import wechat_bubbles
 
@@ -145,8 +146,8 @@ class DesktopDraftVerification(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(dir=ROOT) as scratch:
             desktop = DesktopApp(Path(scratch), threading.Event(), None, None, key='doubao')
-            first = 'WEBRIGE-REQUEST-001122aabbcc\n第一条任务'
-            second = 'WEBRIGE-REQUEST-abcdef012345\n第二条任务'
+            first = 'WEBRIDGE-REQUEST-001122aabbcc\n第一条任务'
+            second = 'WEBRIDGE-REQUEST-abcdef012345\n第二条任务'
             desktop.drafts.parent.mkdir(parents=True)
             desktop.drafts.write_text(json.dumps(dict(draft_fingerprint(first), submitted=False)), encoding='utf-8')
             self.assertTrue(desktop.remember_draft(second, submitted=True))
@@ -228,7 +229,7 @@ class DesktopDraftVerification(unittest.TestCase):
         from desktop_client import WindowsApp
 
         token = '0aba83e029a1'
-        prompt = f'WEBRIGE-REQUEST-{token}\n合成测试消息'
+        prompt = f'WEBRIDGE-REQUEST-{token}\n合成测试消息'
         for changed in (False, True):
             with self.subTest(changed=changed):
                 app = WindowsApp.__new__(WindowsApp)
@@ -261,7 +262,7 @@ class DesktopDraftVerification(unittest.TestCase):
         app.paste_text = Mock()
         app.focused = Mock(return_value=True)
         token = '001122334455'
-        prompt = f'WEBRIGE-REQUEST-{token}\n自动回复'
+        prompt = f'WEBRIDGE-REQUEST-{token}\n自动回复'
         app.editor_text = Mock(side_effect=['', prompt, prompt + '用户补充'])
         with self.assertRaisesRegex(AcpError, '草稿'):
             app.stage(prompt, token, (), lambda: True, lambda: True, Mock(return_value=True))
@@ -277,7 +278,7 @@ class DesktopDraftVerification(unittest.TestCase):
         app.composer = Mock(return_value=(editor, None))
         app.editor_text = Mock(return_value='')
         token = '0aba83e029a1'
-        prompt = f'WEBRIGE-REQUEST-{token}\n本机试聊'
+        prompt = f'WEBRIDGE-REQUEST-{token}\n本机试聊'
         remember = Mock(return_value=True)
 
         def interrupt(_editor, _prompt):
@@ -801,12 +802,12 @@ class WeChatSendVerification(unittest.TestCase):
                     self.assertTrue(all(c.kwargs.get('refresh') for c in runtime.gui._get_uia.call_args_list))
 
     def test_wechat_delivery_excludes_visual_and_background_fallbacks(self):
-        from webrige import config_for_bridge
+        from webridge import config_for_bridge
         settings = config_for_bridge({}, 'test')['wechat']
         self.assertFalse(settings['backgroundSend'])
         self.assertFalse(settings['keyboardFallback'])
-        stage = Path(os.environ.get('WEBRIGE_TEST_STAGE', ROOT / 'stage'))
-        if os.environ.get('WEBRIGE_TEST_STAGE'):
+        stage = Path(TEST_STAGE or ROOT / 'stage')
+        if TEST_STAGE:
             self.assertFalse((stage / 'bridge/visual_reply.py').exists())
         for module in ('sender_mixin.py', 'sticker_mixin.py'):
             source = (ROOT / 'transport-source/bridge' / module).read_text('utf-8')
@@ -1215,7 +1216,7 @@ class SessionBindingVerification(unittest.TestCase):
         entry.GetPattern.return_value = selection
         panel.find = Mock(side_effect=[[entry], [entry]])
         token = '001122aabbcc'
-        panel.texts = Mock(side_effect=[[], [f'WEBRIGE-RESULT-{token}', '已收到图片', f'WEBRIGE-DONE-{token}']])
+        panel.texts = Mock(side_effect=[[], [f'WEBRIDGE-RESULT-{token}', '已收到图片', f'WEBRIDGE-DONE-{token}']])
         record = {'token': token, 'target': ['TabItemControl', 'workbuddy-task-tab', '原来的任务'], 'task': True}
         with patch('desktop_client.time.sleep'):
             self.assertEqual(panel.restore_session(record, lambda _: False), record)
@@ -1516,13 +1517,13 @@ class Verification(unittest.TestCase):
         from io import StringIO
         from unittest.mock import Mock
         from diagnostics import export_logs, log_entries
-        from webrige import BridgeSupervisor
+        from webridge import BridgeSupervisor
 
         data = self.directory / 'transport' / 'data'
         data.mkdir(parents=True)
-        child = Mock(stdout=StringIO('WEBRIGE: 启动\nTraceback (most recent call last):\nRuntimeError: fixture\n'))
+        child = Mock(stdout=StringIO('WEBRIDGE: 启动\nTraceback (most recent call last):\nRuntimeError: fixture\n'))
         owner = Mock()
-        with patch('webrige.configure_bridge_log'):
+        with patch('webridge.configure_bridge_log'):
             supervisor = BridgeSupervisor(owner, self.directory, 7000)
             supervisor._watch(child, self.directory / 'stop')
         owner.emit.assert_called_once_with('log', stage='transport', message='启动')
@@ -2067,13 +2068,13 @@ class Verification(unittest.TestCase):
 
     def test_crash_recovery_is_cancelled_on_stop(self):
         from unittest.mock import Mock
-        from webrige import BridgeSupervisor
+        from webridge import BridgeSupervisor
         supervisor = BridgeSupervisor(self.service, self.directory, self.http.server_port)
         child = Mock(stdout=Mock(__iter__=lambda _: iter(())))
         child.wait.return_value = 1
         marker = self.directory / 'test-bridge-stop'
         supervisor.current = (child, marker)
-        with patch('webrige.threading.Timer') as timer, patch.object(supervisor, '_launch') as launch:
+        with patch('webridge.threading.Timer') as timer, patch.object(supervisor, '_launch') as launch:
             supervisor._watch(child, marker)
             callback = timer.call_args.args[1]
             supervisor.command('detach')
@@ -2149,7 +2150,7 @@ class Verification(unittest.TestCase):
         self.assertEqual(len(list(folder.glob('*/标准/*/GB123.pdf'))), 2)
 
     def test_bridge_quote_and_retry_contract(self):
-        stage = Path(os.environ.get('WEBRIGE_TEST_STAGE', ROOT / 'stage'))
+        stage = Path(TEST_STAGE or ROOT / 'stage')
         if not (stage / 'bridge_entry.py').exists():
             self.skipTest('Requires packaged bridge')
         (self.directory / 'config.json').write_text(json.dumps(config_for_bridge({}, 'mock')), encoding='utf-8')
@@ -2162,7 +2163,7 @@ from receiver_mixin import parse_quote_content
 from live_listener import LiveListener
 from runtime_kernel_api import KernelApiError
 from wechatauto.db import WeChatDB
-bridge = entry.WebrigeBridge.__new__(entry.WebrigeBridge)
+bridge = entry.WeBridge.__new__(entry.WeBridge)
 bridge.db = Mock(wxid='owner')
 bridge.me = 'owner'
 bridge.bot_url = 'http://127.0.0.1:1/webhook/wechat'
@@ -2636,10 +2637,10 @@ with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
         settings['approvalContact'] = {'id': 'private-1', 'account': self.account}
         self.settings.write_text(json.dumps(settings, ensure_ascii=False), encoding='utf-8')
         self.harness.action = lambda _: self.service.tool_action({'name': 'computer_info', 'arguments': {}})['message']
-        with patch('conversation.cpu_model', return_value='Webrige Fixture Processor'):
+        with patch('conversation.cpu_model', return_value='WeBridge Fixture Processor'):
             self.incoming(text='把你电脑的 CPU 型号说一下')
             sent = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
-        self.assertEqual(sent['text'], '本机 CPU 型号：Webrige Fixture Processor')
+        self.assertEqual(sent['text'], '本机 CPU 型号：WeBridge Fixture Processor')
         system, context = self.harness.turns[0][1], self.harness.turns[0][3]
         self.assertIn('优先于任何角色设定', system)
         self.assertIn('computer_info', system)
@@ -2659,11 +2660,11 @@ with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
         self.settings.write_text(json.dumps(settings, ensure_ascii=False), encoding='utf-8')
         self.harness.action = lambda _: self.service.tool_action({'name': 'computer_info', 'arguments': {}})['message']
         with patch('conversation.compose', return_value={}) as compose, \
-                patch('conversation.cpu_model', return_value='Webrige Fixture Processor'):
+                patch('conversation.cpu_model', return_value='WeBridge Fixture Processor'):
             self.incoming(text='告诉我这台电脑的 CPU 型号')
             sent = self.until(lambda: self.request('/api/reminders/due')['items'])[0]
             compose.assert_not_called()
-        self.assertEqual(sent['text'], '本机 CPU 型号：Webrige Fixture Processor')
+        self.assertEqual(sent['text'], '本机 CPU 型号：WeBridge Fixture Processor')
         text, system, _, context = self.harness.turns[0]
         self.assertEqual(text, '告诉我这台电脑的 CPU 型号')
         self.assertTrue(system.startswith('【WeBridge 的真实身份和工具规则'))
@@ -3014,7 +3015,7 @@ with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
             self.request('/api/reminders/ack', {'id':reply['id'], 'ok':True})
             self.assertIn('微信已确认发出',reply['text'])
             send.assert_called_once()
-        self.assertIn('WEBRIGE-INPUT-END-', panel.stage.call_args.args[0])
+        self.assertIn('WEBRIDGE-INPUT-END-', panel.stage.call_args.args[0])
         self.assertEqual(Path(panel.stage.call_args.args[2][0]['path']).read_bytes(), original.read_bytes())
         panel.invoke.assert_called_once_with('image-button')
 
@@ -3027,7 +3028,7 @@ with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
             n.GetRuntimeId.return_value = [id]
             return n
         doc = node('DocumentControl','',0)
-        anchor = node('TextControl','WEBRIGE-INPUT-END-abc',1)
+        anchor = node('TextControl','WEBRIDGE-INPUT-END-abc',1)
         def card(id):
             image = node('ImageControl','结果.png',id)
             button = node('ButtonControl','下载图片',id+1)
@@ -3039,12 +3040,12 @@ with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
         panel.controls = lambda root, **kwargs: root.rows
         first, second = card(10), card(20)
         doc.rows = [*first, anchor, *second]
-        self.assertEqual(panel.turn_artifact(doc,'abc','webrige-abc',{'.png'}),('download',(second[-1],'结果.png')))
-        self.assertIsNone(panel.turn_artifact(doc,'old','webrige-old',{'.png'}))
+        self.assertEqual(panel.turn_artifact(doc,'abc','webridge-abc',{'.png'}),('download',(second[-1],'结果.png')))
+        self.assertIsNone(panel.turn_artifact(doc,'old','webridge-old',{'.png'}))
         doc.rows = [anchor, *first, *second]
-        self.assertIsNone(panel.turn_artifact(doc,'abc','webrige-abc',{'.png'}))
-        doc.rows = [anchor, node('TextControl','WEBRIGE-REQUEST-next',40), *second]
-        self.assertIsNone(panel.turn_artifact(doc,'abc','webrige-abc',{'.png'}))
+        self.assertIsNone(panel.turn_artifact(doc,'abc','webridge-abc',{'.png'}))
+        doc.rows = [anchor, node('TextControl','WEBRIDGE-REQUEST-next',40), *second]
+        self.assertIsNone(panel.turn_artifact(doc,'abc','webridge-abc',{'.png'}))
 
     def test_doubao_image_rejects_switched_chat_original_and_preexisting_download(self):
         from desktop_client import DesktopApp
@@ -3061,7 +3062,7 @@ with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
         target.parent.mkdir()
         target.write_bytes(path.read_bytes())
         def attempt(action):
-            return client.deliver_artifact(panel, {'target':'conversation_78'}, action, 'webrige-001',
+            return client.deliver_artifact(panel, {'target':'conversation_78'}, action, 'webridge-001',
                                         self.directory/'out', 0, [{'mime':'image/png','path':str(path)}], lambda:True)
         with patch('desktop_client.Path.home',return_value=self.directory):
             panel.session_is_current.return_value = False
@@ -3100,7 +3101,7 @@ with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
         from desktop_client import WindowsApp, expected_artifacts
         from unittest.mock import Mock
         panel = WindowsApp.__new__(WindowsApp)
-        anchor = Mock(ControlTypeName='TextControl', Name='WEBRIGE-INPUT-END-123')
+        anchor = Mock(ControlTypeName='TextControl', Name='WEBRIDGE-INPUT-END-123')
         button = Mock(ControlTypeName='ButtonControl', Name='下载文件', IsOffscreen=False, IsEnabled=True)
         filename = Mock(ControlTypeName='TextControl', Name='改好的报告.pdf')
         card = Mock(ControlTypeName='GroupControl', ClassName='group/file-card', Name='')
@@ -3109,11 +3110,11 @@ with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
         card.GetParentControl.return_value = doc
         card.GetRuntimeId.return_value = [11]
         panel.controls = lambda root, **kwargs: ([anchor] if root is doc else []) + [card, filename, button]
-        self.assertEqual(panel.turn_artifact(doc,'123','webrige-123',expected_artifacts('改成PDF发来',[])),
+        self.assertEqual(panel.turn_artifact(doc,'123','webridge-123',expected_artifacts('改成PDF发来',[])),
                          ('download',(button,'改好的报告.pdf')))
-        self.assertIsNone(panel.turn_artifact(doc,'old','webrige-old',{'.pdf'}))
+        self.assertIsNone(panel.turn_artifact(doc,'old','webridge-old',{'.pdf'}))
         panel.artifact_name = Mock(return_value='')
-        self.assertNotIsInstance(panel.turn_artifact(doc,'123','webrige-123',{'.docx'}),tuple)
+        self.assertNotIsInstance(panel.turn_artifact(doc,'123','webridge-123',{'.docx'}),tuple)
 
     def test_doubao_marked_text_can_precede_native_document(self):
         from desktop_client import DesktopApp
@@ -3122,7 +3123,7 @@ with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
                             tools={'url':'mock'},key='doubao')
         panel = Mock(clipboard_restore_failed=False)
         token = '001122aabbcc'
-        panel.document_text.return_value = f'WEBRIGE-RESULT-{token}\n好了\nWEBRIGE-DONE-{token}'
+        panel.document_text.return_value = f'WEBRIDGE-RESULT-{token}\n好了\nWEBRIDGE-DONE-{token}'
         panel.session_target.side_effect = [None,'conversation_22','conversation_22']
         panel.local_artifact.return_value = None
         panel.turn_artifact.side_effect = [None, ('download',('button','结果.txt'))]
@@ -3173,7 +3174,7 @@ with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
         base = self.directory/'Doubao/chats'
         base.mkdir(parents=True)
         def deliver(path, start=0):
-            return client.deliver_artifact(panel,{'target':'conversation_22'},('local',path),'webrige-123',
+            return client.deliver_artifact(panel,{'target':'conversation_22'},('local',path),'webridge-123',
                                            self.directory/'out',start,[],lambda:True)
         with patch('desktop_client.Path.home',return_value=self.directory):
             for ext, member in [('xlsx','xl/workbook.xml'),('pptx','ppt/presentation.xml'),
@@ -3198,8 +3199,8 @@ with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
         from desktop_client import result_text
 
         token = 'test'
-        start, done = 'WEBRIGE-RESULT-test', 'WEBRIGE-DONE-test'
-        request = 'WEBRIGE-REQUEST-test'
+        start, done = 'WEBRIDGE-RESULT-test', 'WEBRIDGE-DONE-test'
+        request = 'WEBRIDGE-REQUEST-test'
         old_reply = [request, '要求使用 ' + start + ' 和 ' + done, '你好']
         self.assertEqual(result_text(old_reply, token), '')
         self.assertEqual(result_text(old_reply + [start, '得到测试结果'], token), '')
@@ -3207,6 +3208,26 @@ with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
         self.assertEqual(result_text([start, '折叠原来消息后的结果', done], token), '折叠原来消息后的结果')
         self.assertEqual(result_text([f'`{start}`', '`保留代码`', f'`{done}`'], token), '`保留代码`')
         self.assertEqual(result_text([start, '另一请求', done], 'stale'), '')
+        self.assertEqual(result_text(['WEBRIGE-RESULT-test', '旧会话', 'WEBRIGE-DONE-test'], token), '旧会话')
+        self.assertEqual(result_text([start, '标记不匹配', 'WEBRIGE-DONE-test'], token), '')
+
+    def test_brand_change_reads_legacy_drafts_and_both_log_filenames(self):
+        from desktop_client import draft_fingerprint, draft_matches, submitted_request
+        from diagnostics import log_files
+
+        token = '001122aabbcc'
+        for name in ('WEBRIGE', 'WEBRIDGE'):
+            prompt = f'{name}-REQUEST-{token}\n原有任务'
+            self.assertEqual(draft_fingerprint(prompt)['token'], token)
+            self.assertTrue(submitted_request(prompt.splitlines(), token))
+            self.assertTrue(draft_matches(prompt, prompt, token))
+        folder = self.directory / 'diagnostics'
+        folder.mkdir()
+        old = folder / 'webrige-2026-11-29.jsonl'
+        new = folder / 'webridge-2026-11-29.jsonl'
+        for file in (old, new):
+            file.write_text('{}', encoding='utf-8')
+        self.assertEqual([file for file, source in log_files(self.directory) if source == '内核'], [old, new])
 
     def test_desktop_retries_clear_only_proven_unchanged_failed_drafts(self):
         from unittest.mock import Mock
@@ -3215,7 +3236,7 @@ with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
 
         engine = DesktopApp(self.directory, self.service.stop, self.service.emit, self.service.permission, key='doubao')
         token = '0aba83e029a1'
-        text = f'WEBRIGE-REQUEST-{token}\n这段内容只由 Webrige 输入。'
+        text = f'WEBRIDGE-REQUEST-{token}\n这段内容只由 WeBridge 输入。'
         self.assertTrue(draft_matches(text, text.replace('\n', ' '), token))
         self.assertFalse(draft_matches(text + '用户补充', text, token))
         engine.remember_draft(text)
@@ -3298,8 +3319,8 @@ with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
         from desktop_client import WindowsApp, WorkBuddyWindow, draft_matches
 
         token = '0aba83e029a1'
-        body = '\n'.join(['完整的多行消息'] * 110) + '\nWEBRIGE-RESULT-' + token + '\nWEBRIGE-DONE-' + token
-        prompt = f'WEBRIGE-REQUEST-{token}\n{body}'
+        body = '\n'.join(['完整的多行消息'] * 110) + '\nWEBRIDGE-RESULT-' + token + '\nWEBRIDGE-DONE-' + token
+        prompt = f'WEBRIDGE-REQUEST-{token}\n{body}'
         editor = Mock(ClassName='ProseMirror', GetChildren=Mock(return_value=[]))
         editor.GetPattern.side_effect = [None, Mock(DocumentRange=Mock(GetText=Mock(return_value=prompt)))]
         app = object.__new__(WindowsApp)
@@ -3320,7 +3341,7 @@ with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
         (directory / 'workspace.json').write_text(json.dumps({'global': {'workspaceIds': ['w'], 'defaultWorkspaceId': 'w'},
             'tables': {'workspaces': {'w': {'path': str(workspace), 'title': '照片工具'}}}}), encoding='utf-8')
         self.assertEqual(workspaces(self.directory)[0]['title'], '照片工具')
-        stage = Path(os.environ.get('WEBRIGE_TEST_STAGE', ROOT / 'stage'))
+        stage = Path(TEST_STAGE or ROOT / 'stage')
         if (stage / 'bridge_entry.py').exists():
             (self.directory / 'config.json').write_text(json.dumps(config_for_bridge({}, 'test-token')), encoding='utf-8')
             code = ('import sys; sys.path.insert(0, "."); import bridge_entry as entry; '
@@ -3359,7 +3380,7 @@ with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
         self.request('/api/reminders/ack', {'id': second['id'], 'ok': False})
 
     def test_wechat_delivery_worker_initializes_com_before_sending(self):
-        stage = Path(os.environ.get('WEBRIGE_TEST_STAGE', ROOT / 'stage'))
+        stage = Path(TEST_STAGE or ROOT / 'stage')
         if not (stage / 'bridge_entry.py').exists():
             self.skipTest('Requires the staged Windows transport')
         (self.directory / 'config.json').write_text(json.dumps(config_for_bridge({}, 'test-token')), encoding='utf-8')
@@ -3379,7 +3400,7 @@ def check_com():
     statuses.append(ctypes.windll.ole32.CoGetContextToken(ctypes.byref(ctypes.c_size_t())))
     called.set()
 
-runtime = bridge_entry.WebrigeBridge.__new__(bridge_entry.WebrigeBridge)
+runtime = bridge_entry.WeBridge.__new__(bridge_entry.WeBridge)
 runtime.bot_url = 'http://127.0.0.1:1/webhook/wechat'
 runtime.token = 'test-token'
 with patch('reminder_watch.ReminderRunner', return_value=Mock(run=check_com)):
@@ -3392,7 +3413,7 @@ assert statuses == [0], statuses
 
     def test_bridge_recovers_once_on_requested_restart_and_respects_detach(self):
         from unittest.mock import Mock
-        from webrige import BridgeSupervisor
+        from webridge import BridgeSupervisor
 
         supervisor = BridgeSupervisor(self.service, self.directory, self.http.server_port)
         marker = self.directory / 'test-bridge-stop'
@@ -3413,7 +3434,7 @@ assert statuses == [0], statuses
 
     def test_bridge_can_stop_and_restart_without_stopping_the_kernel(self):
         from unittest.mock import patch
-        from webrige import BridgeSupervisor
+        from webridge import BridgeSupervisor
 
         def launch(_service, _root, _settings, _port, stop_file):
             return subprocess.Popen([sys.executable, '-B', '-c',
@@ -3421,7 +3442,7 @@ assert statuses == [0], statuses
                 str(stop_file)], stdout=subprocess.PIPE, stdin=subprocess.PIPE, encoding='utf-8')
 
         supervisor = BridgeSupervisor(self.service, self.directory, self.http.server_port)
-        with patch('webrige.start_transport', launch), patch('webrige.emit', lambda *_args, **_kwargs: None):
+        with patch('webridge.start_transport', launch), patch('webridge.emit', lambda *_args, **_kwargs: None):
             supervisor.command('attach')
             first = supervisor.current[0]
             supervisor.command('attach')
@@ -3469,8 +3490,8 @@ assert statuses == [0], statuses
         panel.session_target.side_effect = [None, None, 'conversation_11', 'conversation_33', 'conversation_11']
         panel.restore_session.side_effect = [{'token': '001122aabbcc', 'target': 'conversation_11', 'task': False}, None]
         panel.texts.side_effect = [
-            ['WEBRIGE-RESULT-001122aabbcc', '首发', 'WEBRIGE-DONE-001122aabbcc'],
-            ['WEBRIGE-RESULT-112233aabbcc', '续聊', 'WEBRIGE-DONE-112233aabbcc'],
+            ['WEBRIDGE-RESULT-001122aabbcc', '首发', 'WEBRIDGE-DONE-001122aabbcc'],
+            ['WEBRIDGE-RESULT-112233aabbcc', '续聊', 'WEBRIDGE-DONE-112233aabbcc'],
         ]
         binding = {}
         context = Mock(side_effect=['之前的私聊历史', '会话记忆'])
@@ -3502,7 +3523,7 @@ assert statuses == [0], statuses
         engine = DesktopApp(self.directory, self.service.stop, self.service.emit, self.service.permission, key='doubao')
         token = '001122aabbcc'
         panel = Mock(clipboard_restore_failed=False, document_text=Mock(return_value=''))
-        panel.texts.return_value = [f'WEBRIGE-RESULT-{token}', '收到图片', f'WEBRIGE-DONE-{token}']
+        panel.texts.return_value = [f'WEBRIDGE-RESULT-{token}', '收到图片', f'WEBRIDGE-DONE-{token}']
         panel.stage.side_effect = lambda prompt, token, files, active, can_submit, remember, **kw: can_submit()
         panel.session_target.side_effect = ['conversation_11', 'conversation_22', 'conversation_22', 'conversation_33']
         panel.restore_session.return_value = {'token': token, 'target': 'conversation_22', 'task': False}
@@ -3540,7 +3561,7 @@ assert statuses == [0], statuses
         desktop = DesktopApp(self.directory, self.service.stop, self.service.emit, self.service.permission, key='doubao')
         token = '001122aabbcc'
         panel = Mock(clipboard_restore_failed=False, document_text=Mock(return_value=''))
-        panel.texts.return_value = [f'WEBRIGE-RESULT-{token}', '已回复', f'WEBRIGE-DONE-{token}']
+        panel.texts.return_value = [f'WEBRIDGE-RESULT-{token}', '已回复', f'WEBRIDGE-DONE-{token}']
         panel.session_target.side_effect = [None, 'conversation_22', 'conversation_22']
         documents = [{'path': str(self.directory / 'private.txt'), 'name': 'private.txt', 'mime': 'text/plain'}]
         with (
@@ -3563,7 +3584,7 @@ assert statuses == [0], statuses
 
         engine = DesktopApp(self.directory, self.service.stop, self.service.emit, self.service.permission, key='doubao')
         token = '001122aabbcc'
-        answer = f'WEBRIGE-RESULT-{token}\n已收到\nWEBRIGE-DONE-{token}'
+        answer = f'WEBRIDGE-RESULT-{token}\n已收到\nWEBRIDGE-DONE-{token}'
         for switched in (False, True):
             panel = WindowsApp.__new__(WindowsApp)
             panel.label = '豆包'
@@ -3600,7 +3621,7 @@ assert statuses == [0], statuses
         panel = Mock(clipboard_restore_failed=False, document_text=Mock(return_value=''))
         panel.session_target.side_effect = ['conversation_11', None, 'conversation_22']
         panel.request_sent.return_value = True
-        panel.texts.return_value = ['WEBRIGE-REQUEST-001122aabbcc']
+        panel.texts.return_value = ['WEBRIDGE-REQUEST-001122aabbcc']
         clock = SimpleNamespace(monotonic=Mock(side_effect=[0, 0, 0, 0, 200]), sleep=Mock())
         remember = Mock()
         with (
@@ -3788,9 +3809,9 @@ assert statuses == [0], statuses
 
     def test_attachment_follows_sender_and_is_delivered_once(self):
         from unittest.mock import patch
-        stage_name = os.getenv('WEBRIGE_TEST_STAGE')
+        stage_name = TEST_STAGE
         if not stage_name:
-            self.skipTest('set WEBRIGE_TEST_STAGE to test the packaged document worker')
+            self.skipTest('set WEBRIDGE_TEST_STAGE to test the packaged document worker')
         stage = Path(stage_name)
         settings = json.loads(self.settings.read_text(encoding='utf-8'))
         settings['workspace'] = str(self.directory)
@@ -3868,9 +3889,9 @@ assert statuses == [0], statuses
         self.request('/api/reminders/ack', {'id': moment['id'], 'ok': True})
 
     def test_packaged_pdf_tool_saves_selected_pages(self):
-        stage_name = os.getenv('WEBRIGE_TEST_STAGE')
+        stage_name = TEST_STAGE
         if not stage_name:
-            self.skipTest('set WEBRIGE_TEST_STAGE to test the packaged PDF worker')
+            self.skipTest('set WEBRIDGE_TEST_STAGE to test the packaged PDF worker')
         stage = Path(stage_name)
         wheel = stage / 'libraries' / 'pypdf-7.2.0-py3-none-any.whl'
         sys.path.insert(0, str(wheel))

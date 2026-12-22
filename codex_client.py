@@ -1,4 +1,4 @@
-"""Connect Webrige to the locally installed Codex app server over stdio."""
+"""Connect WeBridge to the locally installed Codex app server over stdio."""
 
 import hashlib
 import json
@@ -252,7 +252,7 @@ class Codex:
                 self.verify_restricted_config(config)
             account = self.client.call('account/read', {'refreshToken': False})
             if account.get('requiresOpenaiAuth') and not account.get('account'):
-                raise AcpError('请先在本机 Codex 登录，再回 Webrige。')
+                raise AcpError('请先在本机 Codex 登录，再回 WeBridge。')
         except (KeyError, TypeError) as error:
             self.close()
             raise AcpError('无法核验 Codex 的隔离配置。') from error
@@ -265,7 +265,7 @@ class Codex:
 
     def connect(self, executable, workspace, overrides):
         self.client = AppServer(executable, workspace, self.stopping, overrides)
-        self.client.call('initialize', {'clientInfo': {'name': 'webrige', 'title': 'Webrige', 'version': '1.0'},
+        self.client.call('initialize', {'clientInfo': {'name': 'webrige', 'title': 'WeBridge', 'version': '1.0'},
                                         'capabilities': {'experimentalApi': True}})
         self.client.write(method='initialized', params={})
 
@@ -322,7 +322,9 @@ class Codex:
             params['config'] = {'model_reasoning_effort': effort}
         dynamic = [dict(tool, type='function') for tool in TOOLS
                    if self.tools and tool['name'] in scope_tools(scope)]
-        profile = [self.key, dict(params, developerInstructions=getattr(system, 'binding_text', system)), effort, dynamic]
+        # Preserve the signature of already stored threads across display-name changes.
+        binding_tools = [dict(tool, description=tool['description'].replace('WeBridge', 'Webrige')) for tool in dynamic]
+        profile = [self.key, dict(params, developerInstructions=getattr(system, 'binding_text', system)), effort, binding_tools]
         if scope != 'owner':
             profile.extend(['persistent', scope])
         stamp = hashlib.sha256(json.dumps(profile, ensure_ascii=False,

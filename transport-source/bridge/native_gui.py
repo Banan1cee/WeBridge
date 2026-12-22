@@ -1,4 +1,4 @@
-"""Webrige's foreground UIA driver for a single verified WeChat window."""
+"""WeBridge's foreground UIA driver for a single verified WeChat window."""
 from contextlib import contextmanager
 import threading
 import time

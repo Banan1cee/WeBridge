@@ -6,7 +6,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using NAudio.CoreAudioApi;
 
-namespace WebrigeVoice;
+namespace WeBridgeVoice;
 
 internal static class Program
 {
@@ -23,7 +23,7 @@ internal static class Program
             try
             {
                 await SpeechProviders.Generate(config.Provider, key, config.Model, config.Voice,
-                    "你好，这是一句 Webrige 的语音试听。", config.Instructions, file, CancellationToken.None);
+                    "你好，这是一句 WeBridge 的语音试听。", config.Instructions, file, CancellationToken.None);
                 return 0;
             }
             catch (Exception)

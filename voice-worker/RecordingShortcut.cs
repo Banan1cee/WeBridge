@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
 
-namespace WebrigeVoice;
+namespace WeBridgeVoice;
 
 public sealed record RecordingShortcut(ushort[] Keys, string Label)
 {

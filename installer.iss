@@ -5,7 +5,7 @@
 [Setup]
 AppId={{6FC1C8AC-DD8B-445D-8F32-F75F11A322B0}
 AppName=WeBridge
-AppVersion=1.2.1
+AppVersion=1.2.2
 AppPublisher=whalegirl12
 DefaultDirName={localappdata}\Programs\WeBridge
 UsePreviousAppDir=yes
@@ -18,9 +18,9 @@ MinVersion=10.0
 WizardStyle=modern
 Compression=lzma2/fast
 SolidCompression=yes
-SetupIconFile=Webrige.ico
+SetupIconFile=WeBridge.ico
 UninstallDisplayIcon={app}\WeBridge.exe
-OutputBaseFilename=WeBridge-1.2.1-Setup-x64
+OutputBaseFilename=WeBridge-1.2.2-Setup-x64
 CloseApplications=yes
 RestartApplications=no
 
@@ -32,13 +32,19 @@ Source: "{#StageRoot}\*"; DestDir: "{app}"; Excludes: "\data,\state,wechatauto_d
 
 [InstallDelete]
 Type: files; Name: "{app}\Webrige.exe"
+Type: files; Name: "{app}\Webrige.ico"
+Type: files; Name: "{app}\webrige.py"
+Type: files; Name: "{app}\voice\WebrigeVoice.exe"
+Type: files; Name: "{app}\voice\WebrigeVoice.dll"
+Type: files; Name: "{app}\voice\WebrigeVoice.deps.json"
+Type: files; Name: "{app}\voice\WebrigeVoice.runtimeconfig.json"
 Type: files; Name: "{autoprograms}\Webrige.lnk"
 Type: files; Name: "{autodesktop}\Webrige.lnk"
 Type: files; Name: "{app}\bridge\visual_reply.py"
 Type: files; Name: "{app}\qwen_client.py"
 Type: filesandordirs; Name: "{app}\python\Lib\site-packages\wechatauto"
 Type: filesandordirs; Name: "{app}\python\Lib\site-packages\wechatauto_replica-1.2.9.dist-info"
-Type: filesandordirs; Name: "{app}\python\Lib\site-packages\wechatauto_replica-1.2.10.dist-info"
+Type: filesandordirs; Name: "{app}\python\Lib\site-packages\wechatauto_replica-1.2.20.dist-info"
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; Flags: unchecked

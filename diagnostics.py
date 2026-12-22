@@ -28,7 +28,7 @@ from wechat_accounts import account_directory
 REQUIRED_MODULES = ('sqlite3', 'ssl', 'PIL', 'psutil', 'uiautomation', 'win32gui', 'winsdk.windows.media.ocr', 'wechatauto')
 RUNTIME_FILES = ('python/python.exe', 'python/python312.dll', 'python/python312.zip',
                  'persona-runtime/node.exe', 'persona-runtime/persona.cjs', 'bridge_entry.py',
-                 'harness_permissions.mjs', 'libraries/pypdf-7.2.0-py3-none-any.whl', 'voice/WebrigeVoice.exe')
+                 'harness_permissions.mjs', 'libraries/pypdf-7.2.0-py3-none-any.whl', 'voice/WeBridgeVoice.exe')
 LOG_LIMIT = 4 * 1024 * 1024
 
 
@@ -362,7 +362,11 @@ def snapshot(install, state, settings, health, last_seen, ready, uptime, port):
 
 
 def log_files(state):
-    core = sorted((state / 'diagnostics').glob('webrige-*.jsonl'))[-3:]
+    directory = state / 'diagnostics'
+    core = sorted(
+        [*directory.glob('webrige-*.jsonl'), *directory.glob('webridge-*.jsonl')],
+        key=lambda path: (path.stem.split('-', 1)[1], path.name.startswith('webridge-')),
+    )[-3:]
     data = state / 'transport/data'
     bridge = sorted(data.glob('transport.log*'), key=lambda p: (p.name != 'transport.log', p.name))[:3]
     bridge += sorted(data.glob('bridge.log*'))[:3]

@@ -63,8 +63,8 @@ function localRead(workspace, value) {
 function ask() {
   return {
     kind: 'ask',
-    reason: 'Webrige requires local approval for this action.',
-    displayReason: { en: 'Webrige requires your approval for this operation.', 'zh-CN': 'Webrige 需要你批准这次工具操作。' },
+    reason: 'WeBridge requires local approval for this action.',
+    displayReason: { en: 'WeBridge requires your approval for this operation.', 'zh-CN': 'WeBridge 需要你批准这次工具操作。' },
   }
 }
 

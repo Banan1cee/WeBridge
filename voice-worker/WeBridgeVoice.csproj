@@ -7,6 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="NAudio" Version="2.2.1" />
-    <EmbeddedResource Include="minimax-voices.json" LogicalName="WebrigeVoice.MiniMaxVoices.json" />
+    <EmbeddedResource Include="minimax-voices.json" LogicalName="WeBridgeVoice.MiniMaxVoices.json" />
   </ItemGroup>
 </Project>

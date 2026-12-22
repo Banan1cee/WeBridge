@@ -10,7 +10,7 @@ WeBridge 是 Windows 上的微信桥接程序。它把已接入会话里的消�
 
 从 [Releases](https://github.com/whalegirl12/WeBridge/releases) 下载 Windows x64 安装程序。
 
-从 Webrige 1.2.0 或更早版本升级时，可继续使用应用左下角的「检查更新」。覆盖安装后，应用显示为 WeBridge，沿用现有安装目录和会话数据。
+已安装旧版的用户可继续使用应用左下角的「检查更新」。覆盖安装沿用现有安装目录和会话数据。
 
 1. 在「模型与推理」选择引擎，并在对应客户端完成登录。
 2. 在桌面微信登录后打开 WeBridge，在「微信桥接」启动桥接并接入要使用的会话。
@@ -58,7 +58,9 @@ WeBridge 是 Windows 上的微信桥接程序。它把已接入会话里的消�
 
     .\build.ps1 -Output .\artifacts -InnoCompiler 'C:\Tools\Inno Setup\ISCC.exe' -PythonRuntime 'C:\Tools\WeBridgePython' -NodeRuntime 'C:\Tools\Node24\node.exe' -StageDirectory stage-release
 
-构建产物在 artifacts 目录中。要单独验证暂存目录，可以运行 WeBridge.exe --self-test，再设置 WEBRIGE_TEST_STAGE 指向同一目录并用随包的 Python 执行 verify.py。
+构建产物在 artifacts 目录中。要单独验证暂存目录，可运行 `WeBridge.exe --self-test`，再将 `WEBRIDGE_TEST_STAGE` 指向同一目录，用随包的 Python 执行 `verify.py`。
+
+桌面入口是 [WeBridge.cs](WeBridge.cs)，本地服务入口是 [webridge.py](webridge.py)，语音组件工程是 [WeBridgeVoice.csproj](voice-worker/WeBridgeVoice.csproj)。
 
 ## 贡献与致谢
 

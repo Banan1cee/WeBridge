@@ -1,4 +1,4 @@
-"""Seed newly registered Webrige conversations without consuming their first live message."""
+"""Seed newly registered WeBridge conversations without consuming their first live message."""
 
 import time
 import re
@@ -69,7 +69,7 @@ class LiveListener(Listener):
         rows = self.db._run_msg_query(user, recent) or []
         found = [msg for msg in rows if msg.get('sender_username') and is_file(msg)]
         if found:
-            print(f'WEBRIGE: 补查发现 {len(found)} 条文件消息。', flush=True)
+            print(f'WEBRIDGE: 补查发现 {len(found)} 条文件消息。', flush=True)
             self._dispatch(user, found)
 
     def _poll_once(self):
@@ -83,7 +83,7 @@ class LiveListener(Listener):
                 try:
                     self.recover_files(user, since)
                 except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
-                    print('WEBRIGE: 微信文件补查失败 ' + type(exc).__name__, flush=True)
+                    print('WEBRIDGE: 微信文件补查失败 ' + type(exc).__name__, flush=True)
 
     def stalled(self):
         return time.monotonic() - self.last_success > 180

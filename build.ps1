@@ -47,7 +47,7 @@ try {
     $cscRoot = Split-Path $compiler -Parent
     $refs = @('WPF\PresentationCore.dll','WPF\PresentationFramework.dll','WPF\WindowsBase.dll','System.Xaml.dll') |
         ForEach-Object { '/reference:' + (Join-Path $cscRoot $_) }
-    & $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll @refs /win32icon:Webrige.ico "/out:$program" Webrige.cs Webrige.Settings.cs Webrige.Diagnostics.cs Webrige.Release.cs Webrige.Appearance.cs
+    & $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll @refs /win32icon:WeBridge.ico "/out:$program" WeBridge.cs WeBridge.Settings.cs WeBridge.Diagnostics.cs WeBridge.Release.cs WeBridge.Appearance.cs
     if ($LASTEXITCODE -ne 0) { throw 'Could not compile WeBridge.exe.' }
     $bridgeSource = Join-Path $sourceRoot 'transport-source'
     foreach ($folder in @('bridge','examples')) {
@@ -56,8 +56,8 @@ try {
         Get-ChildItem -LiteralPath (Join-Path $bridgeSource $folder) -File |
             Where-Object Name -ne 'visual_reply.py' | Copy-Item -Destination $targetFolder
     }
-    foreach ($filename in @('webrige.py','bridge_entry.py','acp_client.py','codex_client.py','conversation.py','delivery_status.py','media_features.py','harness_permissions.mjs',
-        'engines.py','desktop_client.py','attachments.py','file_requests.py','wechat_tools.py','wechat_accounts.py','diagnostics.py','persona_engine.py','document_ops.py','image_ocr.py','reply_format.py','Theme.xaml','Webrige.ico')) {
+    foreach ($filename in @('webridge.py','bridge_entry.py','acp_client.py','codex_client.py','conversation.py','delivery_status.py','media_features.py','harness_permissions.mjs',
+        'engines.py','desktop_client.py','attachments.py','file_requests.py','wechat_tools.py','wechat_accounts.py','diagnostics.py','persona_engine.py','document_ops.py','image_ocr.py','reply_format.py','Theme.xaml','WeBridge.ico')) {
         Copy-Item -LiteralPath $filename -Destination $stageRoot
     }
     $personaStage = Join-Path $stageRoot 'persona-runtime'
@@ -100,13 +100,13 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'WeChat Auto runtime did not load the expected version.' }
     $voiceStage = Join-Path $stageRoot 'voice'
     if (-not $VoiceOutput) {
-        & $VoiceDotnet publish 'voice-worker\WebrigeVoice.csproj' -c Release --self-contained -o $voiceStage
-        if ($LASTEXITCODE -ne 0) { throw 'Could not publish WebrigeVoice.' }
+        & $VoiceDotnet publish 'voice-worker\WeBridgeVoice.csproj' -c Release --self-contained -o $voiceStage
+        if ($LASTEXITCODE -ne 0) { throw 'Could not publish WeBridgeVoice.' }
     } else {
         & robocopy $VoiceOutput $voiceStage /E /R:1 /W:1 /NFL /NDL /NJH /NJS /NP /XF '*.pdb'
-        if ($LASTEXITCODE -ge 8) { throw 'Could not stage WebrigeVoice.' }
+        if ($LASTEXITCODE -ge 8) { throw 'Could not stage WeBridgeVoice.' }
     }
-    if (-not (Test-Path -LiteralPath (Join-Path $voiceStage 'WebrigeVoice.exe'))) { throw 'Missing Webrige voice worker.' }
+    if (-not (Test-Path -LiteralPath (Join-Path $voiceStage 'WeBridgeVoice.exe'))) { throw 'Missing Webrige voice worker.' }
     # An embedded Python may use the working directory for temporary files
     # when Windows TEMP is unavailable. Never package a used WeChat cache.
     $privateData = Get-ChildItem -LiteralPath $stageRoot -Recurse -Force |

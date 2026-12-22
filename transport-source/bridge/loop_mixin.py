@@ -352,7 +352,7 @@ class LoopMixin:
         while True:
             G.time.sleep(15)
             if getattr(self.listener, 'stalled', lambda: False)():
-                print('WEBRIGE: 监听已连续 180 秒未完成轮询，正在恢复微信桥接。', flush=True)
+                print('WEBRIDGE: 监听已连续 180 秒未完成轮询，正在恢复微信桥接。', flush=True)
                 dump_hang_trace()
                 G.os._exit(7)
             if self.listener_alive():

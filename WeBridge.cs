@@ -19,7 +19,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("WeBridge")]
 [assembly: System.Reflection.AssemblyProduct("WeBridge")]
-[assembly: System.Reflection.AssemblyVersion("1.2.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.2.2.0")]
 
 internal static class Program
 {
@@ -56,7 +56,8 @@ internal sealed partial class WorkspaceWindow : Window
 
     private static string ResolveState()
     {
-        string fromEnvironment = Environment.GetEnvironmentVariable("WEBRIGE_STATE");
+        string fromEnvironment = Environment.GetEnvironmentVariable("WEBRIDGE_STATE")
+            ?? Environment.GetEnvironmentVariable("WEBRIGE_STATE");
         if (!string.IsNullOrEmpty(fromEnvironment))
         {
             string full = Path.GetFullPath(fromEnvironment);
@@ -65,9 +66,14 @@ internal sealed partial class WorkspaceWindow : Window
         string install = AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
         string preferred = Path.Combine(install, "state");
         if (IsAscii(preferred)) return preferred;
-        string fallback = Path.Combine(Path.GetPathRoot(install), "WebrigeData");
-        if (IsAscii(fallback)) return fallback;
-        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Webrige");
+        string drive = Path.GetPathRoot(install);
+        string legacyDriveState = Path.Combine(drive, "WebrigeData");
+        string appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string legacyAppData = Path.Combine(appData, "Webrige");
+        if (IsAscii(legacyDriveState) && Directory.Exists(legacyDriveState)) return legacyDriveState;
+        if (Directory.Exists(legacyAppData)) return legacyAppData;
+        string fallback = Path.Combine(drive, "WeBridgeData");
+        return IsAscii(fallback) ? fallback : Path.Combine(appData, "WeBridge");
     }
 
     private static bool IsAscii(string value)
@@ -139,7 +145,7 @@ internal sealed partial class WorkspaceWindow : Window
         FontFamily = new FontFamily("Microsoft YaHei UI, Segoe UI");
         FontSize = 13;
         UseLayoutRounding = true;
-        string icon = Path.Combine(root, "Webrige.ico");
+        string icon = Path.Combine(root, "WeBridge.ico");
         if (File.Exists(icon)) Icon = BitmapFrame.Create(new Uri(icon));
         if (!testing) LoadSettings();
         ApplyAppearance(Text(settings, ThemeSetting) == "dark");
@@ -163,7 +169,7 @@ internal sealed partial class WorkspaceWindow : Window
     internal static bool VerifyRuntime(bool runPython)
     {
         string folder = AppDomain.CurrentDomain.BaseDirectory;
-        foreach (string name in new[] { "python\\python.exe", "python\\python312.dll", "python\\python312.zip", "webrige.py", "media_features.py", "persona-runtime\\node.exe", "persona-runtime\\persona.cjs" })
+        foreach (string name in new[] { "python\\python.exe", "python\\python312.dll", "python\\python312.zip", "webridge.py", "media_features.py", "persona-runtime\\node.exe", "persona-runtime\\persona.cjs", "voice\\WeBridgeVoice.exe", "WeBridge.ico" })
             if (!File.Exists(Path.Combine(folder, name))) return false;
         if (!runPython) return true;
         try
@@ -1659,7 +1665,7 @@ internal sealed partial class WorkspaceWindow : Window
         }
         try
         {
-            var start = new ProcessStartInfo(Path.Combine(root, "python", "python.exe"), "-B -u " + Quoted(Path.Combine(root, "webrige.py")) + " --state " + Quoted(state));
+            var start = new ProcessStartInfo(Path.Combine(root, "python", "python.exe"), "-B -u " + Quoted(Path.Combine(root, "webridge.py")) + " --state " + Quoted(state));
             start.WorkingDirectory = root;
             start.UseShellExecute = false;
             start.CreateNoWindow = true;

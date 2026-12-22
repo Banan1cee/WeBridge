@@ -285,7 +285,11 @@ class SenderMixin:
             if not hit_cur and username:
                 hit_cur = bool(cur) and self.open_cache.get(username) == cur
             if not hit_cur:
-                if not u.open_chat(keys):
+                # open_chat reads the title once after clicking. In native
+                # mode let the live identity check below wait for a late title
+                # instead of opening the same conversation a second time.
+                opened = u.open_chat(keys)
+                if not opened and not native:
                     try:
                         u.back_to_chat_tab()
                     except Exception:
@@ -293,7 +297,7 @@ class SenderMixin:
                     if not operation.reserve('uia_reopen') or not u.open_chat(keys):
                         operation.record('not_sent', 'uia_target_unverified')
                         return False
-                if username:
+                if username and (opened or not native):
                     try:
                         self.open_cache[username] = u.current_chat() or ''
                         G.log('UIA 已切到会话：', G.safe_name(self.open_cache[username]))
@@ -339,15 +343,28 @@ class SenderMixin:
         from send_input import ReplyClipboardError, editor_value, is_blank, reply_clipboard
         from wechatauto.uia_driver import WeChatUIA
 
-        editor = uia._chat_input()
         hwnd = int(self.ACCOUNT.get('hwnd') or 0)
-        value = editor_value(editor)
-        if not hwnd or value is None:
-            operation.record('cancelled', 'uia_editor_changed')
+        # Qt may replace the editor immediately after opening a chat. Only
+        # repeat discovery, never paste or submit, and never retry a real draft.
+        for attempt in range(4):
+            window = self.snapshot_win_state()
+            if not hwnd or window['hwnd'] != hwnd or window['fg'] != hwnd or operation.expired():
+                operation.record('cancelled', 'uia_foreground_lost')
+                return False
+            editor = uia._chat_input()
+            value = editor_value(editor)
+            if value is not None:
+                break
+            if attempt < 3:
+                G.time.sleep(0.08 * (attempt + 1))
+        else:
+            operation.record('cancelled', 'wechat_editor_unverified')
             return False
         if not is_blank(value):
             operation.record('draft_dirty', 'wechat_draft_present')
             return False
+        if attempt:
+            self._require_chat_identity(uia, who, aliases, '微信输入框重读')
         editor_id = editor.GetRuntimeId()
 
         def window_current():

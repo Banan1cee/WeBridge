@@ -19,7 +19,7 @@ NOTES = {
     'restricted_desktop': '当前桥接的 Windows 权限低于普通桌面，无法可靠操作微信。请退出 WeBridge，从安装目录直接打开后重试。',
     'wechat_obscured': '微信账号已核验，但会话标题或输入框被遮挡，未执行发送。请让微信主窗口完整显示在前台。',
     'wechat_draft_present': '微信目标会话中已有草稿，已保留原文，本条未发出。请先处理草稿。',
-    'wechat_editor_unverified': '无法确认微信输入框为空，已停止粘贴。请检查目标会话里是否有未发送的文字、引用或附件。',
+    'wechat_editor_unverified': '已找到目标聊天，但未读到微信输入框的内容，无法确认微信输入框为空。本条未粘贴、未发送。',
     'file_policy_changed': '发送文件前会话权限或任务状态已改变，已取消。',
     'wechat_pointer_failed': '微信前台点击失败，请检查微信和 WeBridge 是否均以普通权限运行。',
     'file_composer_unavailable': '已核验微信账号，但未能确认目标会话或空输入框，文件未粘贴。',

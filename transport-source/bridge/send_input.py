@@ -3,6 +3,7 @@
 
 from contextlib import contextmanager
 import logging
+import time
 
 
 class ReplyClipboardError(RuntimeError):
@@ -100,8 +101,17 @@ def reply_clipboard(text, *, copied_by=None, file_path=None):
             # EmptyClipboard must assign ownership to a window on this thread.
             owner = win32gui.CreateWindowEx(0, 'STATIC', '', 0, 0, 0, 0, 0, win32con.HWND_MESSAGE, 0, 0, None)
             before = clipboard.GetClipboardSequenceNumber()
-            original = pythoncom.OleGetClipboard()
-            clipboard.OpenClipboard(owner)
+            # Clipboard viewers and the AI client may hold it briefly. Retry
+            # only acquisition, never a write, keypress or changed clipboard.
+            for attempt in range(4):
+                try:
+                    original = pythoncom.OleGetClipboard()
+                    clipboard.OpenClipboard(owner)
+                    break
+                except (OSError, pythoncom.com_error, win32gui.error):
+                    if attempt == 3 or clipboard.GetClipboardSequenceNumber() != before:
+                        raise
+                    time.sleep(0.04 * (attempt + 1))
             try:
                 if clipboard.GetClipboardSequenceNumber() != before:
                     raise ReplyClipboardError('clipboard_changed')

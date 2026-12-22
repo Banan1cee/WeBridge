@@ -858,6 +858,35 @@ class WeChatSendVerification(unittest.TestCase):
                     state['owner'] = 456
                     self.assertFalse(current())
                 pythoncom.OleSetClipboard.assert_not_called()
+                # A temporary lock can be retried before any input. A new
+                # user copy during that wait must win without being cleared.
+                clipboard.EmptyClipboard.reset_mock()
+                clipboard.OpenClipboard.reset_mock()
+                def busy_once(hwnd):
+                    if clipboard.OpenClipboard.call_count == 1:
+                        raise OSError('busy')
+                    open_clipboard(hwnd)
+                clipboard.OpenClipboard.side_effect = busy_once
+                with patch.object(send_input.time, 'sleep'):
+                    with send_input.reply_clipboard('测试正文') as current:
+                        self.assertTrue(current())
+                    self.assertEqual(clipboard.OpenClipboard.call_count, 2)
+                    clipboard.EmptyClipboard.assert_called_once()
+                clipboard.EmptyClipboard.reset_mock()
+                clipboard.OpenClipboard.reset_mock()
+                with patch.object(send_input.time, 'sleep', side_effect=lambda _: state.update(sequence=900)):
+                    with self.assertRaises(send_input.ReplyClipboardError):
+                        with send_input.reply_clipboard('测试正文'):
+                            self.fail('must not overwrite a newer copy')
+                clipboard.EmptyClipboard.assert_not_called()
+                clipboard.OpenClipboard.side_effect = OSError('busy')
+                clipboard.OpenClipboard.reset_mock()
+                with patch.object(send_input.time, 'sleep'):
+                    with self.assertRaises(send_input.ReplyClipboardError):
+                        with send_input.reply_clipboard('测试正文'):
+                            self.fail('must not paste when the clipboard is busy')
+                self.assertEqual(clipboard.OpenClipboard.call_count, 4)
+                clipboard.EmptyClipboard.assert_not_called()
 
     def test_native_window_discovery_checks_account_ownership_without_enumerating_dlls(self):
         from importlib import import_module
@@ -928,8 +957,9 @@ class WeChatSendVerification(unittest.TestCase):
             sender = import_module('sender_mixin')
             operation = import_module('send_attempt')
 
-            for restores, has_controls in ((True, True), (True, False), (False, False)):
-                with self.subTest(restores=restores, has_controls=has_controls):
+            for restores, has_controls, title in ((True, True, 'ready'), (True, False, ''), (False, False, ''),
+                                                   (True, True, 'late'), (True, True, 'wrong')):
+                with self.subTest(restores=restores, has_controls=has_controls, title=title):
                     runtime = sender.SenderMixin()
                     restored = False
                     refreshed = 0
@@ -966,6 +996,18 @@ class WeChatSendVerification(unittest.TestCase):
                     runtime.ui_chat_name = lambda _target, name: name
                     runtime.bind_gui_window = Mock()
                     runtime._require_chat_identity = Mock()
+                    if title in ('late', 'wrong'):
+                        runtime.open_cache = {}
+                        uia.current_chat.return_value = '其他会话'
+                        def open_once(keys):
+                            if title == 'late':
+                                uia.current_chat.return_value = '测试群'
+                            return False
+                        uia.open_chat.side_effect = open_once
+                        def require_identity(driver, who, keys, where):
+                            if driver.current_chat() != who:
+                                raise errors.ChatIdentityError('未匹配')
+                        runtime._require_chat_identity.side_effect = require_identity
                     runtime.force_send_foreground = foreground
                     runtime.with_window_on_top = Mock(side_effect=AssertionError('extra foreground attempt'))
                     runtime.keyboard_send = runtime.bg_send = Mock(side_effect=AssertionError('unexpected fallback'))
@@ -974,9 +1016,17 @@ class WeChatSendVerification(unittest.TestCase):
                         'fixture_submit', lambda: u.send_text(text))
                     with patch.object(sender, '_WrgGuiMutex', side_effect=lambda _: nullcontext(SimpleNamespace(handle=1))), patch.object(
                             sender, 'native_send_driver', side_effect=lambda u: u):
-                        self.assertEqual(runtime.send_text('测试回复', '测试群', 'test@chatroom'), has_controls)
+                        self.assertEqual(runtime.send_text('测试回复', '测试群', 'test@chatroom'),
+                                         has_controls and title != 'wrong')
                     runtime.keyboard_send.assert_not_called()
                     self.assertTrue(all(c.kwargs.get('refresh') for c in runtime.gui._get_uia.call_args_list))
+                    if title in ('late', 'wrong'):
+                        uia.open_chat.assert_called_once_with(['测试群'])
+                        uia.back_to_chat_tab.assert_not_called()
+                    if title == 'wrong':
+                        uia.send_text.assert_not_called()
+                        self.assertEqual(operation.last_result().reason, 'uia_target_unverified')
+                        continue
                     if has_controls:
                         uia.send_text.assert_called_once_with('测试回复')
                         runtime._require_chat_identity.assert_called_once()
@@ -1002,7 +1052,8 @@ class WeChatSendVerification(unittest.TestCase):
             send_input = import_module('send_input')
             operation = import_module('send_attempt')
             text = '测试回包'
-            for result in ('match', 'mismatch', 'focus_changed', 'click_focus', 'covered', 'click_ignored', 'draft'):
+            for result in ('match', 'mismatch', 'focus_changed', 'click_focus', 'covered', 'click_ignored', 'draft',
+                           'remounted', 'still_missing', 'draft_after_remount'):
                 with self.subTest(result=result):
                     runtime = sender.SenderMixin()
                     runtime.ACCOUNT = {'hwnd': 100}
@@ -1011,9 +1062,13 @@ class WeChatSendVerification(unittest.TestCase):
                     runtime._require_chat_identity = Mock()
                     editor = Mock(GetRuntimeId=Mock(return_value=[1]), GetParentControl=Mock(return_value=None))
                     wrong_editor = Mock(GetRuntimeId=Mock(return_value=[2]), GetParentControl=Mock(return_value=None))
-                    value = SimpleNamespace(Value='保留草稿' if result == 'draft' else '')
+                    value = SimpleNamespace(Value='保留草稿' if result in ('draft', 'draft_after_remount') else '')
                     editor.GetValuePattern.return_value = value
                     uia = Mock(_chat_input=Mock(return_value=editor))
+                    if result in ('remounted', 'draft_after_remount'):
+                        uia._chat_input.side_effect = [None, None, editor]
+                    if result == 'still_missing':
+                        uia._chat_input.return_value = None
                     needs_click = result in ('click_focus', 'covered', 'click_ignored')
                     focus = wrong_editor if needs_click else editor
                     editor.BoundingRectangle = SimpleNamespace(left=4, top=6, right=24, bottom=34,
@@ -1039,7 +1094,14 @@ class WeChatSendVerification(unittest.TestCase):
                     with patch.dict(sys.modules, {'uiautomation': auto}), patch.object(
                             send_input, 'reply_clipboard', return_value=nullcontext(lambda: True)):
                         runtime.send_verified_uia_text(uia, text, '测试群', 'test@chatroom', ['测试群'], turn)
-                    if result == 'draft':
+                    if result == 'still_missing':
+                        self.assertEqual(uia._chat_input.call_count, 4)
+                        self.assertEqual(turn.result.reason, 'wechat_editor_unverified')
+                        auto.SendKeys.assert_not_called()
+                        self.assertFalse(turn.effect_started)
+                        continue
+                    if result in ('draft', 'draft_after_remount'):
+                        self.assertEqual(uia._chat_input.call_count, 1 if result == 'draft' else 3)
                         auto.SendKeys.assert_not_called()
                         self.assertEqual(turn.result.reason, 'wechat_draft_present')
                         self.assertEqual(value.Value, '保留草稿')
@@ -1055,7 +1117,7 @@ class WeChatSendVerification(unittest.TestCase):
                     if result in ('covered', 'click_ignored'):
                         continue
                     expected = [call('{Ctrl}v', waitTime=0.05)]
-                    if result in ('match', 'click_focus'):
+                    if result in ('match', 'click_focus', 'remounted'):
                         expected.append(call('{Enter}', waitTime=0.05))
                     self.assertEqual(auto.SendKeys.call_args_list, expected)
                     self.assertEqual(turn.result.status, 'submitted' if len(expected) == 2 else 'uncertain')
@@ -1358,6 +1420,40 @@ class WorkBuddyVerification(unittest.TestCase):
             panel.document_text.return_value = other
             self.assertFalse(panel.session_is_current('doc', rec))
 
+    def test_workbuddy_empty_editor_exposes_hint_in_value_without_needing_cleanup(self):
+        from unittest.mock import Mock
+        from desktop_client import WorkBuddyWindow, AcpError
+        panel = WorkBuddyWindow.__new__(WorkBuddyWindow)
+        panel.label = 'WorkBuddy'
+        panel.uia, panel.focus = Mock(), Mock()
+        editor, scope = Mock(ClassName=''), Mock()
+        pattern = editor.GetPattern.return_value
+        button = Mock(ControlTypeName='ButtonControl', Name='发送', IsEnabled=False)
+        panel._composer_cache = (editor, scope, [1])
+        owner = Mock(return_value=False)
+        for hint in (panel.work_hint, panel.quick_hint, '输入消息...'):
+            label = Mock(ControlTypeName='TextControl', Name=hint)
+            panel.controls = lambda root, *a, **kw: [button] if root is scope else [label]
+            for newline in ('\n', '\r\n'):
+                pattern.Value = '\ufeff' + newline + hint
+                self.assertEqual(panel.check_empty_draft(editor, owner), '')
+                self.assertEqual(pattern.Value, '\ufeff' + newline + hint)
+            owner.assert_not_called()
+        for raw, enabled, label_visible in (
+                (panel.work_hint, False, True),
+                ('\ufeff\n' + panel.work_hint, True, True),
+                ('\ufeff\n' + panel.work_hint, False, False),
+                ('\ufeff\n' + panel.work_hint + '多一个字', False, True),
+                ('\ufeff\n我', False, True)):
+            pattern.Value, button.IsEnabled = raw, enabled
+            label.Name = panel.work_hint if label_visible else ''
+            with self.assertRaisesRegex(AcpError, '未发送草稿'):
+                panel.check_empty_draft(editor, owner)
+            self.assertEqual(pattern.Value, raw)
+        panel.focus.assert_not_called()
+        pattern.SetValue.assert_not_called()
+        panel.uia.SendKeys.assert_not_called()
+
     def test_workbuddy_clears_only_its_exact_draft_on_pre_submit_failure(self):
         from unittest.mock import Mock
         from desktop_client import WorkBuddyWindow
@@ -1392,9 +1488,10 @@ class WorkBuddyVerification(unittest.TestCase):
 
     def test_workbuddy_retry_does_not_overwrite_a_new_copy(self):
         from unittest.mock import Mock
-        from desktop_client import WorkBuddyWindow
-        for changed in (True, False):
-            panel = object.__new__(WorkBuddyWindow)
+        from desktop_client import WorkBuddyWindow, WindowsApp
+        for cls, changed in ((WindowsApp, True), (WindowsApp, False),
+                             (WorkBuddyWindow, True), (WorkBuddyWindow, False)):
+            panel = object.__new__(cls)
             panel.clipboard, panel.ole = Mock(), Mock()
             panel.clipboard_restore_failed, panel.clipboard_errors = False, (OSError,)
             panel.clipboard.GetClipboardSequenceNumber.side_effect = [5, 6 if changed else 5]
@@ -3770,6 +3867,10 @@ with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
             (self.directory / 'config.json').write_text(json.dumps(config_for_bridge({}, 'test-token')), encoding='utf-8')
             code = ('import sys; sys.path.insert(0, "."); import bridge_entry as entry; '
                     'from wechatauto import WeChatDB, WeChatGUI; '
+                    'assert entry.bridge.WEBRIGE_NATIVE_UIA and entry.bridge.WEBRIGE_UIA_ONLY; '
+                    'assert entry.bridge.WEBRIGE_REQUIRE_WINDOW_OWNERSHIP; '
+                    'assert entry.os.environ.get("WEBRIGE_NATIVE_UIA") == "1"; '
+                    'entry.WeBridge.warmup(None); '
                     'assert entry.bridge.BACKGROUND_SEND is False; '
                     'assert entry.bridge.bridge_config.wechat_token(entry.bridge.CURRENT_CONFIG) == "test-token"')
             subprocess.run([str(stage / 'python/python.exe'), '-B', '-c', code], cwd=stage,

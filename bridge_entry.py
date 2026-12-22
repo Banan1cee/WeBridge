@@ -13,6 +13,9 @@ import time
 
 
 ROOT = Path(__file__).resolve().parent
+# The packaged driver reads this independently of the transport flags below.
+# Set it before importing either layer, including in a restarted bridge.
+os.environ['WEBRIGE_NATIVE_UIA'] = '1'
 DATA = Path(os.environ['WEBRIGE_BRIDGE_DATA'])
 STATE = Path(os.environ.get('WEBRIGE_STATE') or DATA.parent.parent)
 SETTINGS = Path(os.environ.get('WEBRIGE_SETTINGS') or STATE / 'settings.json')
@@ -32,12 +35,11 @@ from app import BridgeRuntime
 import moments
 from pat import looks_like_pat, parse_pat, targets_self
 
-# WhaleGirl-compatible UIA: let wechatauto's AccessibilityGate read Weixin.dll
-# memory, find the Qt accessibility gate and hot-write it. The old native-only
-# switches disabled that path and left the tree as an empty shell.
-bridge.WEBRIGE_UIA_ONLY = False
-bridge.WEBRIGE_NATIVE_UIA = False
-bridge.WEBRIGE_REQUIRE_WINDOW_OWNERSHIP = False
+# Only ask Windows for the bound account's real chat controls. Do not patch
+# WeChat, use background input, or fall back to an unverified editor.
+bridge.WEBRIGE_UIA_ONLY = True
+bridge.WEBRIGE_NATIVE_UIA = True
+bridge.WEBRIGE_REQUIRE_WINDOW_OWNERSHIP = True
 
 
 # The original bridge paths derive from the installation root. Its mutable files
@@ -69,6 +71,11 @@ moments.MomentsReader = DisabledMoments
 
 
 class WeBridge(BridgeRuntime):
+    def warmup(self):
+        # Heartbeat already observes the window. Starting a second provider
+        # probe here races it and can toggle WeChat while the user is typing.
+        bridge.log('[delivery] stage=warmup native_uia=passive')
+
     def delivery_progress(self, phase):
         """Only report stage names. Never retry an input because reporting failed."""
         from runtime_kernel_api import KernelApiError

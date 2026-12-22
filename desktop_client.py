@@ -1100,6 +1100,19 @@ class WindowsApp:
             self.paste(editor, text[index:index + limit])
             time.sleep(0.15)
 
+    def _restore_clipboard(self, previous, sequence):
+        # Only retry while our paste still owns the clipboard. A new copy wins.
+        for attempt in range(4):
+            if self.clipboard.GetClipboardSequenceNumber() != sequence:
+                return
+            try:
+                self.ole.OleSetClipboard(previous)
+                return
+            except self.clipboard_errors:
+                if attempt < 3:
+                    time.sleep(0.06)
+        self.clipboard_restore_failed = True
+
     def paste(self, editor, value, files=False):
         clip = self.clipboard
         self.focus(editor)
@@ -1151,13 +1164,7 @@ class WindowsApp:
                 if not pasted and not self.focused(editor):
                     raise AcpError(f'{self.label}输入框焦点已变化。')
             finally:
-                if clip.GetClipboardSequenceNumber() == sequence:
-                    try:
-                        self.ole.OleSetClipboard(previous)
-                    except self.clipboard_errors:
-                        # The App may already have the correct paste. A restore
-                        # error must not strand it before verified submission.
-                        self.clipboard_restore_failed = True
+                self._restore_clipboard(previous, sequence)
         except self.clipboard_errors as error:
             raise AcpError('Windows 剪贴板未能完成输入，这次没有提交客户端任务。') from error
         finally:
@@ -1313,11 +1320,7 @@ class WindowsApp:
                     raw = clip.GetClipboardData(8) if clip.IsClipboardFormatAvailable(8) else None
                 finally:
                     clip.CloseClipboard()
-                if clip.GetClipboardSequenceNumber() == sequence:
-                    try:
-                        self.ole.OleSetClipboard(previous)
-                    except self.clipboard_errors:
-                        self.clipboard_restore_failed = True
+                self._restore_clipboard(previous, sequence)
                 if not raw or len(raw) > 64 * 1024 * 1024 or not current():
                     return None
                 with DibImageFile(BytesIO(raw)) as image:
@@ -1603,8 +1606,20 @@ class WorkBuddyWindow(WindowsApp):
 
     def editor_text(self, editor):
         text = super().editor_text(editor).lstrip('\ufeff').strip()
-        if text in (self.work_hint, self.quick_hint) and not editor.GetPattern(self.uia.PatternId.ValuePattern).Value:
-            return ''
+        if text in (self.work_hint, self.quick_hint, '输入消息...'):
+            # WorkBuddy 5.13.2 exposes the empty block, a line break and its
+            # placeholder together in ValuePattern. Never clear that value.
+            # A typed copy of the hint, or any other draft, stays protected.
+            pattern = editor.GetPattern(self.uia.PatternId.ValuePattern)
+            value = pattern.Value if pattern else None
+            if value == '' or value in ('\ufeff\n' + text, '\ufeff\r\n' + text):
+                cached = getattr(self, '_composer_cache', None)
+                if cached and cached[0] is editor:
+                    button = self.send_button(cached[1])
+                    if (button is not None and not button.IsEnabled and
+                            self.find(editor, lambda c: c.ControlTypeName == 'TextControl'
+                                      and c.Name == text, depth=4)):
+                        return ''
         return text
 
     def send_button(self, root):
@@ -1785,19 +1800,6 @@ class WorkBuddyWindow(WindowsApp):
     @staticmethod
     def _compact_text(text):
         return ''.join((text or '').replace('\ufeff', '').replace('\u200b', '').split())
-
-    def _restore_clipboard(self, previous, sequence):
-        # Only retry while our paste still owns the clipboard. A new copy wins.
-        for attempt in range(4):
-            if self.clipboard.GetClipboardSequenceNumber() != sequence:
-                return
-            try:
-                self.ole.OleSetClipboard(previous)
-                return
-            except self.clipboard_errors:
-                if attempt < 3:
-                    time.sleep(0.06)
-        self.clipboard_restore_failed = True
 
     def _paste_chunk(self, editor, value, expected, timeout=2.0):
         """粘贴一片并等到它真正出现在输入框后再恢复剪贴板。"""

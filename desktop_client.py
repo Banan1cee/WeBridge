@@ -1386,6 +1386,86 @@ class WorkBuddyWindow(WindowsApp):
     paste_limit = 2500
     quick_hint = '快速问答模式不消耗积分，可解答简单问题但不支持复杂任务'
     work_hint = '今天帮你做些什么？@ 添加上下文，/调用技能与指令'
+    default_description = '当前为默认模式，可高效执行并完成任务。'
+
+    def ask_chip(self, scope):
+        # A prompt or message containing the word Ask cannot be mode evidence.
+        # Only accept the composer's own "exit Ask" button.
+        buttons = self.find(scope, lambda c: c.ControlTypeName == 'ButtonControl' and not c.IsOffscreen
+                            and c.Name == '退出仅问答模式', depth=8)
+        return buttons[0] if len(buttons) == 1 else None
+
+    def _channel_menu(self, name, *, timeout=1.4):
+        # WorkBuddy renders popovers in a portal. An offscreen ancestor can
+        # contain a visible menu, so check the actual menu's visibility.
+        deadline = time.monotonic() + timeout
+        while True:
+            if self.windows.GetForegroundWindow() != self.hwnd:
+                raise AcpError('WorkBuddy 窗口已切换，本轮没有选择模式。')
+            matches = self.find(self.document(), lambda c: c.ControlTypeName == 'MenuControl'
+                                and c.Name == name and not c.IsOffscreen, include_offscreen=True)
+            if len(matches) == 1:
+                return matches[0]
+            if matches or time.monotonic() >= deadline:
+                raise AcpError(f'WorkBuddy 未能确认唯一的「{name}」菜单。')
+            time.sleep(0.08)
+
+    def _select_ask(self, editor, trigger):
+        """WorkBuddy 5.13.2 places Ask under 更多操作 → 模式, not a task tab."""
+        import win32api
+        expand = trigger.GetPattern(self.uia.PatternId.ExpandCollapsePattern)
+        expanded = self.uia.ExpandCollapseState.Expanded
+        if not expand or expand.ExpandCollapseState == expanded:
+            raise AcpError('请先关闭 WorkBuddy 已展开的菜单。')
+        if self.windows.GetForegroundWindow() != self.hwnd:
+            raise AcpError('选择仅问答时 WorkBuddy 未在前台。')
+        cursor, point = win32api.GetCursorPos(), None
+        try:
+            expand.Expand()
+            menu = self._channel_menu('更多操作')
+            rows = self.find(menu, lambda c: c.ControlTypeName == 'MenuItemControl' and c.Name == '模式'
+                             and c.IsEnabled and not c.IsOffscreen, depth=5, include_offscreen=True)
+            if len(rows) != 1:
+                raise AcpError('WorkBuddy 更多操作中没有唯一的模式菜单。')
+            # This submenu opens on pointer hover. Expand() on the row can
+            # report success without ever displaying the Ask switch.
+            point = self._menu_point(rows[0])
+            win32api.SetCursorPos(point)
+            time.sleep(0.18)
+            submenu = self._channel_menu('模式')
+            switch = self._ask_switch(submenu)
+            if switch is None:
+                raise AcpError('WorkBuddy 没有可核验的「仅问答」开关，未提交群聊或好友消息。')
+            if self.windows.GetForegroundWindow() != self.hwnd or self.editor_text(editor):
+                raise AcpError('WorkBuddy 窗口或草稿已变化，没有切换模式。')
+            toggle = switch.GetPattern(self.uia.PatternId.TogglePattern)
+            if toggle is None or toggle.ToggleState != self.uia.ToggleState.Off:
+                raise AcpError('WorkBuddy 仅问答开关状态有变化，未切换模式。')
+            toggle.Toggle()
+        finally:
+            if point and win32api.GetCursorPos() == point:
+                win32api.SetCursorPos(cursor)
+            try:
+                if expand.ExpandCollapseState == expanded:
+                    expand.Collapse()
+            except (COMError, OSError):
+                pass
+
+    def _ask_switch(self, menu):
+        items = self.controls(menu, depth=6, include_offscreen=True)
+        # Never toggle an already selected Ask off, even if the client
+        # hasn't updated the mode chip yet.
+        if not any(c.ControlTypeName == 'TextControl' and not c.IsOffscreen
+                   and c.Name == self.default_description for c in items):
+            return None
+        rows = [c for c in items if c.ControlTypeName == 'MenuItemControl' and c.IsEnabled
+                and not c.IsOffscreen and (c.Name or '').split() == ['仅问答', 'Ask', '仅问答']]
+        if len(rows) != 1:
+            return None
+        switches = self.find(rows[0], lambda c: c.ControlTypeName == 'ButtonControl' and c.Name == '仅问答'
+                             and c.AriaRole == 'switch'
+                             and c.IsEnabled and not c.IsOffscreen, depth=4, include_offscreen=True)
+        return switches[0] if len(switches) == 1 else None
 
     def quick_controls(self, scope):
         return self.find(scope, lambda c: c.ControlTypeName in ('ButtonControl', 'ComboBoxControl', 'RadioButtonControl')
@@ -1394,22 +1474,35 @@ class WorkBuddyWindow(WindowsApp):
     def restore_quick_session(self, record, owns_draft):
         if not record or record.get('task') is not False:
             return None
-        # Quick chats are not WorkBuddy project tasks. The displayed previous
-        # request/result token, never a matching tab title alone, binds the turn.
-        restored = super().restore_session(record, owns_draft)
+        # Ask uses a task row, Quick uses a chat tab. Both must match the
+        # previous request token and still be in a restricted mode.
+        restored = (self.restore_session(record, owns_draft) if record.get('mode') == 'ask'
+                    else super().restore_session(record, owns_draft))
         if restored:
             self.verify_quick_chat()
         return restored
 
     def verify_quick_chat(self):
-        """Ask and Quick can have the same translated label. Require the Quick-only
-        editor hint, never a matching phrase in a transcript or in the draft."""
+        """Verify the restricted mode in the composer, never in a transcript."""
         doc = self.document()
         self._composer_cache = None
         editor, scope = self.composer(doc)
         identity = (tuple(editor.GetRuntimeId()), tuple(scope.GetRuntimeId()))
         if not all(identity):
             raise AcpError('WorkBuddy 无法核验快速问答输入框。')
+        self._ask_verified = False
+        chip = self.ask_chip(scope)
+        if chip is not None:
+            if self.find(scope, lambda c: c.ControlTypeName == 'ButtonControl' and
+                         c.Name in ('自主工作', '计划先行', '允许完全访问', '完全访问权限'), depth=8):
+                raise AcpError('WorkBuddy 模式冲突，没有提交群聊或好友消息。')
+            if self.editor_text(editor):
+                if identity != getattr(self, '_ask_identity', None):
+                    raise AcpError('WorkBuddy 仅问答输入框已变化，本次没有提交。')
+            else:
+                self._ask_identity = identity
+            self._ask_verified = True
+            return
         labels = {editor.Name, editor.HelpText}
         aria = (editor.AriaProperties or '').split(';')
         labels.update(entry.partition('=')[2] for entry in aria if entry.startswith('placeholder='))
@@ -1430,7 +1523,7 @@ class WorkBuddyWindow(WindowsApp):
         if (draft and proof == getattr(self, '_quick_proof', None)
                 and (button_id or self.quick_hint in labels)):
             return
-        raise AcpError('WorkBuddy 无法核验快速问答。请在新建任务中取消分组、专家和附件，选择带「免费」的快速问答。')
+        raise AcpError('WorkBuddy 未确认「仅问答」或「快速问答」，本轮没有提交。')
 
     def select_home_mode(self, quick):
         doc = self.document()
@@ -1442,7 +1535,13 @@ class WorkBuddyWindow(WindowsApp):
                 self.verify_quick_chat()
                 return
             except AcpError:
-                pass
+                # Verification refreshes the composer cache. Use the refreshed
+                # wrapper so a 5.13 placeholder cannot turn into a false draft.
+                current, scope = self.composer(doc)
+                if (current.GetRuntimeId() != editor.GetRuntimeId() or self.editor_text(current)
+                        or self.ask_chip(scope) is not None):
+                    raise
+                editor = current
         elif not self.quick_controls(scope):
             return
         # Switch only on the blank new-task page, never inside a personal task.
@@ -1451,9 +1550,15 @@ class WorkBuddyWindow(WindowsApp):
                                          'ButtonControl', 'TabItemControl') or not c.IsEnabled:
                 return False
             label = (c.Name or '').strip()
-            return bool(re.fullmatch(r'快速问答\s*免费.*|问答', label, re.S) if quick
+            return bool(re.fullmatch(r'快速问答(?:\s*免费.*)?|问答', label, re.S) if quick
                         else re.fullmatch(r'自主工作(?:\s*调用工具，交付产物)?', label))
 
+        if quick:
+            more = self.find(scope, lambda c: c.ControlTypeName == 'MenuItemControl' and c.Name == '更多操作'
+                             and c.IsEnabled and not c.IsOffscreen, depth=8)
+            if len(more) == 1:
+                self._select_ask(editor, more[0])
+                return self._wait_for_mode(quick)
         choices = self.find(doc, choice)
         if not choices:
             toggles = self.find(scope, lambda c: c.ControlTypeName in ('ButtonControl', 'ComboBoxControl')
@@ -1466,13 +1571,16 @@ class WorkBuddyWindow(WindowsApp):
                     if choices:
                         break
         if len(choices) != 1:
-            raise AcpError('WorkBuddy 没有唯一可用的' + ('免费快速问答' if quick else '自主工作') + '入口。')
+            raise AcpError('WorkBuddy 没有唯一可用的' + ('问答' if quick else '自主工作') + '入口。')
         item = choices[0]
         selection = item.GetPattern(self.uia.PatternId.SelectionItemPattern)
         if selection:
             selection.Select()
         else:
             self.invoke(item)
+        self._wait_for_mode(quick)
+
+    def _wait_for_mode(self, quick):
         for _ in range(12):
             time.sleep(0.15)
             self._composer_cache = None
@@ -2177,6 +2285,8 @@ class DesktopApp:
                             verify_destination=verify_destination)
             record = {'token': token, 'task': task, 'target': restored.get('target') if restored else
                       None if quick else initial_target}
+            if quick and getattr(panel, '_ask_verified', False) is True:
+                record['mode'] = 'ask'
             if workbuddy and restored and restored.get('workbuddyId'):
                 record['workbuddyId'] = restored['workbuddyId']
             remember(stamp, json.dumps(record, ensure_ascii=False))
@@ -2191,7 +2301,7 @@ class DesktopApp:
             action = None
             while active() and time.monotonic() < deadline:
                 time.sleep(0.2)
-                if workbuddy and not quick and time.monotonic() >= next_history:
+                if workbuddy and (not quick or record.get('mode') == 'ask') and time.monotonic() >= next_history:
                     next_history = time.monotonic() + 0.7
                     native = workbuddy_turn(token, record.get('workbuddyId', ''), since=submitted_at / 1e9)
                     if native:

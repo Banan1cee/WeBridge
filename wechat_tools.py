@@ -22,7 +22,7 @@ TOOLS = [
     definition('ocr', '用本机 Windows OCR 识别本轮微信图片上的文字。', 'path', '本轮微信图片附件的路径'),
     definition('send_file', '按当前聊天的请求发送已选文件或成果，已要求回传时无需再确认。只发送最终文件，禁止发送测试文件。', 'path', '本轮输出文件或原附件的路径'),
     definition('publish_moment', '按已绑定本人账号的明确指令发表一条微信朋友圈文字。', 'text', '8 至 120 个字的朋友圈正文'),
-    {'name': 'document', 'description': '读取或编辑本轮 DOCX、PDF、PPTX，扫描 PDF 自动 OCR。用 export_pdf 或 export_docx 从 MD、TXT、DOCX 或 text 正文生成真正的文档。用 send_file 回传返回的路径。',
+    {'name': 'document', 'description': '读取或编辑本轮 DOCX、PDF、PPTX，扫描 PDF 自动 OCR。ZIP/APK 可用 read 只读查看文件清单和包内小文本资源（AndroidManifest.xml 等二进制文件只列名称）。用 export_pdf 或 export_docx 从 MD、TXT、DOCX 或 text 正文生成真正的文档。用 send_file 回传返回的路径。',
      'inputSchema': {'type': 'object', 'properties': {
          'path': {'type': 'string', 'description': '当前微信附件的文件路径'},
          'operation': {'type': 'string', 'enum': ['read', 'replace_text', 'keep_pages', 'fill_fields', 'export_pdf', 'export_docx']},

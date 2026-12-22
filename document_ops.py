@@ -10,7 +10,7 @@ import shutil
 import sys
 import tempfile
 from xml.dom import minidom
-from zipfile import ZipFile, ZIP_DEFLATED
+from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED
 
 A = 'http://schemas.openxmlformats.org/drawingml/2006/main'
 P = 'http://schemas.openxmlformats.org/presentationml/2006/main'
@@ -386,6 +386,87 @@ def export_pdf(lines, output):
     writer.write(str(output))
 
 
+ARCHIVE_SUFFIXES = ('.zip', '.apk')
+ARCHIVE_TEXT_SUFFIXES = ('.txt', '.md', '.json', '.json5', '.yml', '.yaml', '.xml', '.html', '.htm',
+                         '.css', '.js', '.csv', '.ini', '.cfg', '.properties', '.log', '.version')
+
+
+def archive(source, args, output):
+    """Read-only view of a ZIP/APK: entry list plus a few small text resources."""
+    if args.get('operation') != 'read' or output is not None:
+        raise ValueError('ZIP/APK 目前只支持只读查看，不能编辑或导出。')
+    try:
+        bundle = ZipFile(source)
+    except (BadZipFile, OSError, ValueError):
+        raise ValueError('这个文件不是可读取的 ZIP/APK 压缩包。')
+    with bundle:
+        infos = [item for item in bundle.infolist() if not item.is_dir()]
+        if not infos:
+            return '这个压缩包是空的。'
+        if len(infos) > 4000:
+            raise ValueError('压缩包内文件超过 4000 个，无法在此查看。')
+        total = sum(item.file_size for item in infos)
+        ordered = sorted(infos, key=lambda item: item.filename)
+        lines = [f'{item.filename[:120]}  {item.file_size}' for item in ordered[:120]]
+        if len(ordered) > 120:
+            lines.append(f'……还有 {len(ordered) - 120} 个文件未列出。')
+        payload = [f'压缩包共 {len(infos)} 个文件，解压后约 {total / 1024:.0f} KB', *lines]
+        # Text resources inside the package (skip binary AndroidManifest.xml etc.).
+        budget = 12000
+        added = 0
+        for item in ordered:
+            if budget <= 0 or added >= 6:
+                break
+            name = item.filename
+            if not name.lower().endswith(ARCHIVE_TEXT_SUFFIXES) or item.file_size > 64 * 1024:
+                continue
+            if name.rsplit('/', 1)[-1].lower() == 'androidmanifest.xml':
+                continue
+            try:
+                data = bundle.read(item)
+            except (BadZipFile, OSError, ValueError):
+                continue
+            if b'\x00' in data[:4096]:
+                continue
+            try:
+                text = data.decode('utf-8-sig')
+            except UnicodeDecodeError:
+                continue
+            text = text[:4000] + ('……' if len(text) > 4000 else '')
+            payload.append(f'--- {name} ---\n{text}')
+            budget -= len(text)
+            added += 1
+        return '\n'.join(payload)
+
+
+def archive_format(source):
+    """Detect document/archive kind, tolerating WeChat duplicate names (foo.apk.1)."""
+    suffix = source.suffix.lower()
+    if suffix in ('.pdf', '.docx', '.pptx', '.zip', '.apk'):
+        return suffix
+    try:
+        with source.open('rb') as stream:
+            head = stream.read(8)
+    except OSError:
+        return suffix
+    if head.startswith(b'%PDF-'):
+        return '.pdf'
+    if head.startswith((b'PK\x03\x04', b'PK\x05\x06')):
+        try:
+            with ZipFile(source) as bundle:
+                names = set(bundle.namelist())
+        except (BadZipFile, OSError, ValueError):
+            return suffix
+        if 'word/document.xml' in names:
+            return '.docx'
+        if 'ppt/presentation.xml' in names:
+            return '.pptx'
+        if any(key in names for key in ('AndroidManifest.xml', 'classes.dex', 'resources.arsc')):
+            return '.apk'
+        return '.zip'
+    return suffix
+
+
 def operate(source, arguments, directory):
     source = Path(source)
     if arguments.get('operation') in ('export_pdf', 'export_docx'):
@@ -402,9 +483,10 @@ def operate(source, arguments, directory):
         finally:
             pending.unlink(missing_ok=True)
         return {'message': '已按正文重新排版，未保留原图和复杂版式。', 'path': str(destination)}
-    handler = {'.pdf': pdf, '.pptx': presentation, '.docx': word}.get(source.suffix.lower())
+    handler = {'.pdf': pdf, '.pptx': presentation, '.docx': word,
+               '.zip': archive, '.apk': archive}.get(archive_format(source))
     if not handler:
-        raise ValueError('文档工具目前支持 DOCX、PDF 和 PPTX。')
+        raise ValueError('文档工具目前支持 DOCX、PDF、PPTX，以及只读查看 ZIP/APK。')
     if arguments.get('operation') == 'read':
         return {'message': handler(source, arguments, None)}
     destination = Path(directory) / (source.stem[:100] + '-修改版' + source.suffix.lower())
@@ -430,4 +512,4 @@ if __name__ == '__main__':
     except (TypeError, ValueError) as error:
         print(json.dumps({'ok': False, 'message': str(error)}, ensure_ascii=False))
     except Exception:
-        print(json.dumps({'ok': False, 'message': '无法解析这个 DOCX、PDF 或 PPTX 文件。'}, ensure_ascii=False))
+        print(json.dumps({'ok': False, 'message': '无法解析这个文件（支持 DOCX、PDF、PPTX，ZIP/APK 只读）。'}, ensure_ascii=False))

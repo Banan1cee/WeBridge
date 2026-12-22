@@ -5,7 +5,7 @@
 [Setup]
 AppId={{6FC1C8AC-DD8B-445D-8F32-F75F11A322B0}
 AppName=WeBridge
-AppVersion=1.2.2
+AppVersion=1.3.0
 AppPublisher=whalegirl12
 DefaultDirName={localappdata}\Programs\WeBridge
 UsePreviousAppDir=yes
@@ -20,7 +20,7 @@ Compression=lzma2/fast
 SolidCompression=yes
 SetupIconFile=WeBridge.ico
 UninstallDisplayIcon={app}\WeBridge.exe
-OutputBaseFilename=WeBridge-1.2.2-Setup-x64
+OutputBaseFilename=WeBridge-1.3.0-Setup-x64
 CloseApplications=yes
 RestartApplications=no
 

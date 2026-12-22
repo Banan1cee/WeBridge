@@ -1005,7 +1005,8 @@ def ensure(prefer_hwnd: int = 0, log=None, max_candidates: int = 6,
             except Exception:
                 pass
 
-    native_only = os.environ.get('WEBRIGE_NATIVE_UIA') == '1'
+    # 内存物化路径固定保留：旧的原生 UIA 开关已废弃，环境里残留该变量也不生效。
+    native_only = False
     if native_only and not prefer_hwnd:
         return {"ok": False, "reason": "no_window"}
     win = pick_window(prefer_hwnd, strict=strict or native_only)
@@ -1060,11 +1061,20 @@ def ensure(prefer_hwnd: int = 0, log=None, max_candidates: int = 6,
                 read_failed.append(rva)
                 continue
             wrote = False
-            if current != 1:
-                if not _write_byte(handle, addr, 1):
+            pulsed = current == 1
+            if pulsed:
+                # gate 停在 1 但树还是空壳时，单纯跳过会让 ensure 永远修不回来；
+                # 强制走一次 0 -> 1 脉冲，促使 Qt 重新构建控件树。（鲸鲸 4.6.x 的做法）
+                if not _write_byte(handle, addr, 0):
                     write_failed.append(rva)
                     continue
                 wrote = True
+            if not _write_byte(handle, addr, 1):
+                if wrote:
+                    _write_byte(handle, addr, current)
+                write_failed.append(rva)
+                continue
+            wrote = True
             # 等树长出来（有的机器要 0.5~1 秒）
             deadline = time.monotonic() + settle
             ok = False
@@ -1075,8 +1085,9 @@ def ensure(prefer_hwnd: int = 0, log=None, max_candidates: int = 6,
                 time.sleep(0.2)
             if ok:
                 _remember(win["dll"], rva)
+                transition = '1 -> 0 -> 1（脉冲）' if pulsed else f'{current} -> 1'
                 say(f"UIA 自检：微信 {version} 物化成功（Weixin.dll+0x{rva:x}），"
-                    f"gate 字节 {current} -> 1")
+                    f"gate 字节 {transition}")
                 return {"ok": True, "reason": "activated", "hwnd": hwnd, "pid": pid,
                         "version": version, "rva": rva, "tree": "ok"}
             if wrote:

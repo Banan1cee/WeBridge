@@ -367,6 +367,26 @@ class WindowsApp:
         root = self.uia.ControlFromHandle(self.hwnd)
         docs = self.find(root, lambda control: control.ControlTypeName == 'DocumentControl'
                          and self.is_app_document(control))
+        if len(docs) != 1 and os.name == 'nt':
+            # WorkBuddy 5.13（Electron）空闲一段时间后会让渲染进程的无障碍树休眠，
+            # 顶层窗口只剩原生 Pane；显式发 WM_GETOBJECT(OBJID_CLIENT) 让渲染进程重建。
+            try:
+                from ctypes import wintypes
+                send = ctypes.windll.user32.SendMessageTimeoutW
+                send.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+                                 wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
+                send.restype = ctypes.c_ssize_t
+                for _ in range(10):
+                    result = ctypes.c_size_t()
+                    send(self.hwnd, 0x003D, 0, -4, 0x0002, 1500, ctypes.byref(result))
+                    time.sleep(0.12)
+                    root = self.uia.ControlFromHandle(self.hwnd)
+                    docs = self.find(root, lambda control: control.ControlTypeName == 'DocumentControl'
+                                     and self.is_app_document(control))
+                    if len(docs) == 1:
+                        break
+            except (AttributeError, OSError, COMError):
+                pass
         if len(docs) != 1:
             raise AcpError(f'{self.label}当前版本未暴露可验证的聊天控件，无法安全提交任务。')
         self._document_cache = docs[0]
@@ -484,19 +504,28 @@ class WindowsApp:
             raise AcpError('豆包当前处于工作任务模式，未提交受限会话。')
 
     def open_model_menu(self, key, task):
-        trigger = self.model_trigger(key, task)
-        label = trigger.Name
-        trigger.SetFocus()
-        self.invoke(trigger)
-        for _ in range(9):
-            # WorkBuddy 5.11 的模型下拉是 Radix 浮层，外层包裹节点在 UIA 里标为
-            # 离屏；默认遍历会跳过离屏节点及其子树，于是菜单明明展开了也找不到。
-            menus = self.find(self.document(), lambda item: item.ControlTypeName == 'MenuControl'
-                              and item.Name == label, include_offscreen=True)
-            if len(menus) == 1:
-                return label, menus[0]
-            time.sleep(0.15)
-        raise AcpError(f'{self.label}的模型菜单未展开。请把客户端置于前台再刷新。')
+        error = f'{self.label}的模型菜单未展开。请把客户端置于前台再刷新。'
+        for attempt in range(3):
+            trigger = self.model_trigger(key, task)
+            label = trigger.Name
+            if attempt:
+                # 5.13 的 Radix 浮层偶发慢开或残留关闭动画；先收干净再重开。
+                self.close_options(key, task)
+                time.sleep(0.2)
+                trigger = self.model_trigger(key, task)
+                label = trigger.Name
+            trigger.SetFocus()
+            self.invoke(trigger)
+            deadline = time.monotonic() + 1.8
+            while time.monotonic() < deadline:
+                # WorkBuddy 的模型下拉是 Radix 浮层，外层包裹节点在 UIA 里标为
+                # 离屏；默认遍历会跳过离屏节点及其子树，于是菜单明明展开了也找不到。
+                menus = self.find(self.document(), lambda item: item.ControlTypeName == 'MenuControl'
+                                  and item.Name == label, include_offscreen=True)
+                if len(menus) == 1 and (key != 'workbuddy' or self.model_rows(menus[0], key, task)):
+                    return label, menus[0]
+                time.sleep(0.1)
+        raise AcpError(error)
 
     def model_rows(self, menu, key, task):
         kind = 'ListItemControl' if key == 'workbuddy' else 'MenuItemControl'
@@ -513,11 +542,14 @@ class WindowsApp:
         return rows
 
     def close_options(self, key, task):
-        trigger = self.model_trigger(key, task)
-        menus = self.find(self.document(), lambda item: item.ControlTypeName == 'MenuControl'
-                          and item.Name == trigger.Name, include_offscreen=True)
-        if len(menus) == 1:
+        for _ in range(3):
+            trigger = self.model_trigger(key, task)
+            menus = self.find(self.document(), lambda item: item.ControlTypeName == 'MenuControl'
+                              and item.Name == trigger.Name, include_offscreen=True)
+            if len(menus) != 1:
+                return
             self.invoke(trigger)
+            time.sleep(0.15)
 
     def reasoning_rows(self, menu):
         entries = self.find(menu, lambda item: item.ControlTypeName in ('MenuItemControl', 'ButtonControl')
@@ -544,9 +576,23 @@ class WindowsApp:
         return current, {}
 
     def configure(self, key, task, model, effort):
+        if model and key == 'workbuddy' and self.model_trigger(key, task).Name == 'Select model: ' + model:
+            # 新任务默认已是目标模型时不必再开关菜单，少一次浮层操作更稳。
+            model = ''
         if model:
-            label, menu = self.open_model_menu(key, task)
-            rows = self.model_rows(menu, key, task)
+            rows = {}
+            for attempt in range(3):
+                label, menu = self.open_model_menu(key, task)
+                deadline = time.monotonic() + 2.0
+                while True:
+                    rows = self.model_rows(menu, key, task)
+                    if model in rows or time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.1)
+                if model in rows:
+                    break
+                self.close_options(key, task)
+                time.sleep(0.2)
             if model not in rows:
                 self.close_options(key, task)
                 raise AcpError(f'{self.label}当前未提供所选模型「{model}」。')
@@ -556,7 +602,7 @@ class WindowsApp:
                 if scroll:
                     scroll.ScrollIntoView()
             self.invoke(choice)
-            for _ in range(8):
+            for _ in range(20):
                 value = self.model_trigger(key, task).Name
                 if value in (model, 'Select model: ' + model) or (key == 'doubao' and task
                         and value.startswith(model + ' ') and value[len(model) + 1:].casefold() in EFFORT_LEVELS):

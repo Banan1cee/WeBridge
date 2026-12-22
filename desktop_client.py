@@ -1411,7 +1411,11 @@ class DesktopApp:
             panel = WorkBuddyWindow(self.label, path) if self.key == 'workbuddy' else WindowsApp(self.label, path)
             panel.connect()
             if panel.windows.GetForegroundWindow() != panel.hwnd:
-                raise AcpError(f'请把{self.label}置于前台后刷新模型与推理。')
+                # 在 WeBridge 页面点「刷新模型与推理」时前台是 WeBridge 自己；
+                # 先把客户端唤到前台，唤不动也继续用 UIA 读，菜单打不开时再报错提示。
+                from bridge.window_activation import activate
+                activate(panel.hwnd)
+                time.sleep(0.25)
             label, menu = panel.open_model_menu(self.key, True)
             try:
                 models = panel.model_rows(menu, self.key, True)

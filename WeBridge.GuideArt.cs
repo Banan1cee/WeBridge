@@ -176,27 +176,49 @@ internal sealed partial class WorkspaceWindow
             },bound ? 2 : 0);
     }
 
-    private UIElement PersonaExample(Dictionary<string,object> person, int index)
+    private static string SampleReply(string title)
     {
-        string[] replies = { "辛苦啦。今天有什么特别想吐槽的事吗？", "先歇一会儿。要一起理理剩下的事吗？",
-            "今天的电量见底了？快去充个电，歇会儿～", "先休息一下。哪件事最费劲？咱们可以拆开来看。",
-            "今天辛苦了，慢慢来。我在这儿听着。", "懂，今天先收工，明天再战！" };
-        string name = Text(person,"name","小澄");
-        string label = Text(person,"label",name);
-        return Example("人设预览",new[] { "说话风格", "回复示例","接下来" },
-            new[] { "这里是人设摘要。选其他预设可以预览，点保存才会替换。",
-                index < 0 ? "自定义内容保留在本机。想看真实效果，可以保存后到工作台试聊。" : "示例按预设编写。真实回复还会受到引擎和聊天内容影响。",
-                "人设决定怎么说，下一步决定回复谁。每个群可以使用不同的回复规则和权限。" },
+        switch (title)
+        {
+            case "鲸鲸标准版": return "今天辛苦啦。先歇一会儿，想聊聊吗？";
+            case "白璃": return "那就先休息一下吧。我在听。";
+            case "宅女鲸鲸": return "我也想躺平了。来，挑部番放松一下？";
+            case "大肥鱼": return "今天这难度谁调的……先歇会儿，别硬撑。";
+            case "鲸鲸有性子版": return "还硬扛啥，今天到这儿就行。吃饭没？";
+            case "自在聊天": return "辛苦啦。今天有什么特别想吐槽的事吗？";
+            case "冷静搭档": return "先歇一会儿。要一起理理剩下的事吗？";
+            case "活泼一点": return "今天的电量见底了？快去充个电，歇会儿～";
+            case "技术搭档": return "先休息一下。哪件事最费劲？咱们可以拆开来看。";
+            case "温柔陪伴": return "今天辛苦了，慢慢来。我在这儿听着。";
+            case "群聊熟人": return "懂，今天先收工，明天再战！";
+            default: return "";
+        }
+    }
+
+    private UIElement PersonaExample(Dictionary<string,object> person, TextBox name, bool builtIn)
+    {
+        string label = PersonaTitle(person);
+        string reply = builtIn ? SampleReply(label) : "";
+        return Example("人设预览",new[] { "说话风格","回复示例","名字对照" },
+            new[] { "这里是人设摘要。可以先比较多个预设，点保存才会替换。",
+                reply.Length == 0 ? "自定义人设可在工作台试聊，查看真实回复。" : "示例按预设编写。改名只影响助手称呼，不会改变预设风格。",
+                "例如回复小号的微信昵称是「小鲸」，即使选择大肥鱼，助手名字也填「小鲸」。改这里不会修改你的微信资料。" },
             delegate(int tab) {
                 if (tab == 0) return ExampleWindow("WeBridge   /   人设",Column(
                     Sketch(Label(label,14,true),"#E2F2EB",true), Gap(14),Label("说话方式",13,true), Gap(6),
                     HelpText(Text(person,"promptMode") == "custom" ? "使用你保存的完整自定义提示词。" : Text(person,"style","沿用当前人设"))));
-                if (tab == 1) return ExampleWindow(index < 0 ? "工作台   /   本机试聊" : name + "   ·   " + label,
-                    Column(Balloon("今天有点累。",true),Gap(16),index < 0 ?
-                        (UIElement)HelpText("试聊时可以用这句开场，看看你的助手会怎么接话。") : Balloon(replies[index],false,true)));
-                return ExampleWindow("WeBridge   /   微信桥接",Column(Label("已接入",14,true),Gap(12),
-                    Sketch(Label("我的日常号    ·    主人私聊",13)),Gap(10),Sketch(Label("周末小队    ·    被 @ 时回复",13),"#E2F2EB",true)));
-            },index < 0 ? 0 : 1);
+                if (tab == 1)
+                {
+                    var speaker = Label("",12,true,"#0F665C");
+                    speaker.SetBinding(TextBlock.TextProperty,new System.Windows.Data.Binding("Text") { Source = name });
+                    return ExampleWindow(label,Column(Balloon("今天有点累。",true),Gap(12),speaker,Gap(5),
+                        reply.Length == 0 ? (UIElement)HelpText("试聊时可以用这句开场，看看你的助手会怎么接话。") : Balloon(reply,false,true)));
+                }
+                return ExampleWindow("微信昵称和助手名字   /   示例",Column(
+                    Sketch(Label("微信 → 我 → 昵称     小鲸",13,true)),Gap(10),
+                    Label("WeBridge → 选择人设     大肥鱼",13),Gap(8),
+                    Sketch(Label("助手名字     小鲸",14,true),"#E2F2EB",true)));
+            },reply.Length == 0 ? 0 : 1);
     }
 
     private UIElement ChatExample(string engine, bool group, bool at)

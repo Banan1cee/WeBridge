@@ -234,8 +234,8 @@ internal sealed partial class WorkspaceWindow
             QuickStep("1", "选择 AI", "跟着对应客户端的示意图登录，打开空白对话。"),
             Gap(10), QuickStep("2", "连接微信", "电脑登录负责回复的小号，对照聊天列表选对账号。"),
             Gap(10), QuickStep("3", "绑定主人", "选择自己的日常号，绑定后从手机发一句“你好”。"),
-            Gap(10), QuickStep("4", "设置人设", "看看不同语气的回复示例，也可以沿用当前人设。"),
-            Gap(10), QuickStep("5", "接入聊天", "按需加群或好友，分别决定何时回复、能处理什么。")));
+            Gap(10), QuickStep("4", "设置人设", "选说话风格，把助手名字填成回复小号的微信昵称。"),
+            Gap(10), QuickStep("5", "接入聊天", "先给群取个好搜的名字，再单独设置回复方式和权限。")));
         steps.Padding = new Thickness(16,12,16,12);
         steps.Margin = new Thickness(0,0,0,10);
         var focus = Card(Column(Label("自动操作会抢焦点", 14, true, "#9C4542"), Gap(4),
@@ -347,6 +347,9 @@ internal sealed partial class WorkspaceWindow
         new[] { "私聊发来消息，为什么没有回复？",
             "在「已接入」找到正确联系人，若显示已暂停就点「恢复」。请对方从另一个账号发一条新消息。在「发送任务」点「刷新」，没任务先查接入账号和触发条件，有任务则展开「处理过程与耗时」。WorkBuddy 仅支持主人私聊和本机试聊。",
             "不理我 不回复 没回复 收不到 监听 没反应 自动回复" },
+        new[] { "助手名字填微信昵称还是微信号？群名要改吗？",
+            "请填电脑上负责回复的微信昵称，别填主人昵称、微信号或 wxid。选了大肥鱼也可以改名，预设风格不变。如果群还叫「群聊」，在微信打开群右上角「… → 群聊名称」改成好搜索的名字，再回到 WeBridge 核对。群名和助手名字是两个设置。",
+            "默认群名 未命名 名字 昵称 微信 ID 大肥鱼 人设" },
         new[] { "群聊没 @ 也回复，或真的 @ 了却没反应？",
             "到「已接入」找到该群，确认选择「被 @ 时回复」。请从微信列表点选桥接账号，一条消息内同时写上问题。单独 @ 后同一人的下一句也可能触发。群内发言人共用会话，补录、记录和文件归档本身不会触发回复。WorkBuddy 不接普通群聊。",
             "群聊 乱回 抢答 艾特 @ 触发 回复方式" },
@@ -513,6 +516,10 @@ internal sealed partial class WorkspaceWindow
         if (guideStep != GuideStep.Wechat) throw new InvalidDataException("账号指引缺失。");
         settings["wechatAccount"] = "wxid_guide_abcd";
         bridgeState = "running";
+        if (!NeedsGroupName("test@chatroom","群聊（3）") || !NeedsGroupName("test@chatroom","群聊") ||
+            !NeedsGroupName("test@chatroom","test@chatroom") || NeedsGroupName("test@chatroom","周末群聊") ||
+            NeedsGroupName("friend","群聊")) throw new InvalidDataException("默认群名识别异常。");
+        settings["savedPersonas"] = new[] { Record("label","自存示例","name","示例","promptMode","custom","fullPrompt","自定义测试") };
         contacts.Add(Record("wxid", "wxid_test", "name", "本人"));
         contacts.Add(Record("wxid", "test@chatroom", "name", "测试群"));
         contacts.Add(Record("wxid", "filehelper", "name", "文件传输助手"));
@@ -537,7 +544,27 @@ internal sealed partial class WorkspaceWindow
             GuideTo(GuideStep.Owner);
             click("继续设置人设");
             var presets = HelpControls<ComboBox>(viewport).Single();
+            var names = presets.Items.Cast<string>().ToList();
+            var editor = HelpControls<TextBox>(viewport).Single();
+            if (names.Count != BuiltInPersonas().Count + 2 || !names.Last().Contains("自存示例"))
+                throw new InvalidDataException("人设引导缺少预设。");
+            if (new[] { "白璃", "大肥鱼", "鲸鲸标准版", "宅女鲸鲸", "鲸鲸有性子版" }.Except(names).Any() ||
+                PersonaTitle(Record("label","群友版：白璃（一张白纸）（低攻击力）")) != "白璃")
+                throw new InvalidDataException("人设标题或旧版本兼容异常。");
+            presets.SelectedIndex = names.IndexOf("大肥鱼");
+            if (editor.Text != "大肥鱼") throw new InvalidDataException("预设标题误作助手名字。");
+            windowVerified = true;
+            liveAccountName = "小鲸";
+            Status();
+            click("使用微信昵称");
+            click("名字对照");
+            if (editor.Text != "小鲸") throw new InvalidDataException("未能填入所选账号昵称。");
+            editor.Text = "新昵称";
             presets.SelectedIndex = presets.Items.Count - 1;
+            if (editor.Text != "新昵称") throw new InvalidDataException("切换风格覆盖了手动输入的名字。");
+            windowVerified = false;
+            liveAccountName = "";
+            Status();
             click("说话风格");
             click("回复示例");
             presets.SelectedIndex = 0;
@@ -562,6 +589,7 @@ internal sealed partial class WorkspaceWindow
         }
         settings.Remove("engine");
         settings.Remove("wechatAccount");
+        settings.Remove("savedPersonas");
         contacts.Clear();
         bridgeState = "stopped";
         HelpControls<Button>(guideStrip).Single(b => Equals(b.Content,"退出引导")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

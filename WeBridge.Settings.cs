@@ -187,6 +187,20 @@ internal sealed partial class WorkspaceWindow
         return Int32.TryParse(text, out parsed) ? Math.Max(min, Math.Min(max, parsed)) : fallback;
     }
 
+    // Older installations can still have long preset titles in the selected or imported persona.
+    // Shorten the display label only. It is not the account nickname or the prompt.
+    private static string PersonaTitle(Dictionary<string,object> row)
+    {
+        string title = Text(row,"label",Text(row,"name","小澄")).Trim();
+        if (title.StartsWith("鲸鲸标准版：像群友一样聊天")) return "鲸鲸标准版";
+        if (!title.StartsWith("群友版",StringComparison.Ordinal)) return title;
+        string caption = title.Substring(3).TrimStart(' ', '　', '：', ':', '·', '•', '.', '。');
+        string shortName = caption.Split('（')[0].Trim();
+        if (shortName == "白璃" || shortName == "宅女鲸鲸" || shortName == "大肥鱼" || shortName == "鲸鲸有性子版")
+            return shortName;
+        return caption.Length == 0 ? title : caption;
+    }
+
     private static Dictionary<string, object> NormalizePersona(Dictionary<string, object> row, string fallback)
     {
         string title = Text(row, "label", Text(row, "name", fallback)).Trim();
@@ -216,9 +230,10 @@ internal sealed partial class WorkspaceWindow
     {
         string folder = Path.Combine(root, "persona-runtime", "assets", "personas");
         if (!Directory.Exists(folder)) yield break;
-        foreach (string file in Directory.GetFiles(folder, "*.json").OrderBy(x => x))
+        var rows = Directory.GetFiles(folder, "*.json").OrderBy(x => x)
+            .Select(file => json.Deserialize<Dictionary<string, object>>(File.ReadAllText(file, Encoding.UTF8)));
+        foreach (var original in rows.OrderBy(row => Value(row, "order") is int ? (int)row["order"] : Int32.MaxValue))
         {
-            var original = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(file, Encoding.UTF8));
             if (!original.ContainsKey("personaName")) original["personaName"] = "鲸鲸";
             yield return NormalizePersona(original, "鲸鲸");
         }

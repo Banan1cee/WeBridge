@@ -296,42 +296,75 @@ internal sealed partial class WorkspaceWindow
     private UIElement GuidePersonaPage()
     {
         var current = Persona();
-        var presets = Presets();
+        var builtIn = BuiltInPersonas();
+        var choices = PersonaChoices(builtIn);
         var picker = new ComboBox();
-        picker.Items.Add("沿用当前 · " + Text(current,"label",Text(current,"name","小澄")));
-        foreach (var preset in presets) picker.Items.Add(Text(preset,"label") + " · " + Text(preset,"name"));
+        AutomationProperties.SetName(picker, "选择人设");
+        picker.Items.Add("沿用当前 · " + PersonaTitle(current));
+        for (int i = 0; i < choices.Count; i++)
+        {
+            string title = PersonaTitle(choices[i]);
+            picker.Items.Add((i < builtIn.Count ? "" : "我的预设 · ") + title);
+        }
+        var name = Editor(Text(current,"name"),false);
+        var nameField = PersonaNameField(name);
         var preview = new Border();
         var hint = HelpText("");
         var error = Label("",12,false,"#9C4542");
+        bool edited = false, loading = false;
         var next = Action("沿用并继续", delegate {
             int index = picker.SelectedIndex - 1;
-            if (index >= 0)
+            string value = name.Text.Trim();
+            if (value.Length == 0) { error.Text = "请填写助手名字。"; name.Focus(); return; }
+            if (index >= 0 || value != Text(current,"name"))
             {
-                // Change only the preset fields. Keep limits, address, aliases and any custom prompt for later editing.
+                // Edit a copy. Changing only the name must preserve even a full custom prompt.
                 var updated = new Dictionary<string,object>(current);
-                foreach (var pair in presets[index]) updated[pair.Key] = pair.Value;
-                updated["promptMode"] = "preset";
+                if (index >= 0)
+                {
+                    var selected = choices[index];
+                    foreach (var pair in selected) updated[pair.Key] = pair.Value;
+                    updated["promptMode"] = Text(selected,"promptMode","preset");
+                    if (Text(selected,"promptMode") == "custom")
+                        updated["fullPromptLabel"] = Text(selected,"label");
+                }
+                updated["name"] = value;
+                if (updated.ContainsKey("personaName")) updated["personaName"] = value;
                 if (!TrySaveSetting("persona",updated)) { error.Text = "人设保存失败，请检查目录写入权限。"; return; }
             }
             GuideTo(GuideStep.Chat);
         },"AccentAction");
+        Action update = delegate {
+            bool save = picker.SelectedIndex > 0 || name.Text.Trim() != Text(current,"name");
+            next.Content = save ? "保存人设并继续" : "沿用并继续";
+            var choice = picker.SelectedIndex > 0 ? choices[picker.SelectedIndex - 1] : current;
+            hint.Text = Text(choice,"promptMode") == "custom" ? "模型按完整自定义提示词扮演角色。若里面写了旧名字，请在「人设」里同步修改。" :
+                picker.SelectedIndex > 0 ? "保存后，所有聊天从下一轮使用这个人设。原预设不会被改名。" :
+                save ? "本次只修改助手名字，原有说话风格和提示词保留。" : "继续会保留现有人设。下一步可以接入群或好友，分别设置权限。";
+            error.Text = "";
+        };
+        name.TextChanged += delegate {
+            if (!loading) edited = true;
+            update();
+        };
         picker.SelectionChanged += delegate {
             int index = picker.SelectedIndex - 1;
-            bool keep = index < 0;
-            var choice = keep ? current : presets[index];
-            next.Content = keep ? "沿用并继续" : "保存人设并继续";
-            hint.Text = keep ? "继续会保留你原来的所有人设设置。" :
-                "保存会替换当前人设的名字、性格和说话方式，从下一轮生效。需要保留旧版时，请先到「人设」导出。";
-            preview.Child = PersonaExample(choice, keep && settings.ContainsKey("persona") ? -1 : Math.Max(0,index));
+            var choice = index < 0 ? current : choices[index];
+            // Keep a manually chosen WeChat nickname when comparing styles.
+            if (index < 0) edited = false;
+            loading = true;
+            if (!edited) name.Text = Text(choice,"name");
+            loading = false;
+            update();
+            bool sample = index < 0 ? !settings.ContainsKey("persona") : index < builtIn.Count;
+            preview.Child = PersonaExample(choice,name,sample);
         };
         picker.SelectedIndex = 0;
-        var form = Column(Label("想让它怎么说话？",19,true),Gap(10),
-            HelpText("同一套人设用于本机试聊、主人私聊和接入的群。每个聊天单独记住上下文，换人设不会把群消息带进私聊。"),
-            Gap(16));
-        Field(form,"选择一个说话风格",picker);
-        form.Children.Add(Column(hint, Gap(16), Row(next), error, Gap(18),
-            Label("以后怎么改？",14,true),Gap(6),HelpText("左侧「人设」能修改名字、称呼、回复长短，也能写完整提示词。改完记得点「保存人设」。"),
-            Gap(10),HelpText("要加群、好友或调整权限，请继续下一步。以后也可以在「微信桥接」里修改。","#235F55")));
+        var form = Column(Label("名字和说话风格",19,true),Gap(8),
+            HelpText("选好人设，再核对名字。每个聊天各自记住上下文。"),Gap(12));
+        Field(form,"选择人设",picker);
+        form.Children.Add(Column(nameField,hint, Gap(10), Row(next), error, Gap(8),
+            HelpText("在左侧「人设」可编辑称呼和提示词。「微信桥接」里可以管理群和好友。","#235F55")));
         return WithLiveAccount(GuideColumns(GuideCard(form),preview));
     }
 
@@ -360,6 +393,7 @@ internal sealed partial class WorkspaceWindow
         Field(form,"搜索群名、好友或账号标识",contactSearch);
         Field(form,"选择聊天",contactPicker);
         form.Children.Add(GuideSelectionLabel());
+        form.Children.Add(GroupNameHint(contactPicker));
         var mode = new ComboBox { ItemsSource = new[] { "被 @ 时回复", "收到消息就回复" }, SelectedIndex = 0 };
         var groupForm = Column();
         Field(groupForm,"群聊回复方式",mode);
@@ -387,7 +421,14 @@ internal sealed partial class WorkspaceWindow
             description.Text = !group ? "好友发来新消息就会回复。普通私聊没有主人权限。" :
                 at ? "推荐先用 @。群里其他人闲聊时，它不会主动接话。" :
                      "群里每条来信都可能触发回复，消息多时容易打扰群友。";
-            preview.Child = ChatExample(engine,group,at);
+            var selected = contacts.FirstOrDefault(c => Text(c,"wxid") == id);
+            bool rename = NeedsGroupName(id,Text(selected,"name"));
+            preview.Child = rename ? Example("修改默认群名",new[] { "找到群设置","确认新群名" },
+                new[] { "请在真实微信里操作。改群名会影响群成员，请先和大家确认。", "改好后在电脑微信打开这个群，列表更新后重新选择。如果仍是旧名，请停止后重新启动桥接。" },
+                delegate(int tab) { return ExampleWindow("电脑微信   /   群设置",Column(
+                    Label("群聊   →   右上角「…」",14,true),Gap(14),Sketch(Label("群聊名称",14,true),"#E2F2EB",tab == 0),
+                    Gap(8),Sketch(Label(tab == 0 ? "群聊" : "周末小队",14,true),"#FBFDFC",tab == 1))); })
+                : ChatExample(engine,group,at);
             bool exists = AccountRoutes().Any(r => Text(r,"id") == id);
             error.Text = exists ? "已经接入。请到「微信桥接 → 已接入」修改权限或恢复。" : "";
             add.IsEnabled = id.Length != 0 && !exists;
@@ -412,12 +453,13 @@ internal sealed partial class WorkspaceWindow
     private UIElement GuideFinishPage()
     {
         var owner = CurrentApprover();
+        string nickname = Text(Persona(),"name","小澄"), style = PersonaTitle(Persona());
         var last = Text(settings,"engine") == "workbuddy" ? null :
             AccountRoutes().FirstOrDefault(row => Text(row,"id") == lastGuideChat);
         var list = Column(Label("设置已保存",21,true),Gap(18),
             QuickStep("1","当前引擎",EngineLabel(Text(settings,"engine"))), Gap(14),
             QuickStep("2","主人私聊",Text(owner,"name") + "  ·  " + Text(owner,"id")), Gap(14),
-            QuickStep("3","当前人设",Text(Persona(),"label",Text(Persona(),"name","小澄"))));
+            QuickStep("3","当前人设",nickname == style ? nickname : nickname + "  ·  " + style));
         if (last != null)
             list.Children.Add(Column(Gap(14),QuickStep("4", "刚接入的聊天",Text(last,"name") +
                 (Text(last,"mode") == "at" ? "  ·  被 @ 时回复" : "  ·  收到消息就回复"))));

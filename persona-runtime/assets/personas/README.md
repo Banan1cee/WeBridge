@@ -5,11 +5,11 @@
 | order | 文件 | 风格 | 攻击力 |
 |---|---|---|---|
 | 10 | `persona-standard.json` | 鲸鲸标准版：像群友一样聊天 | 低 |
-| 20 | `persona-baili.json` | 群友版：白璃（一张白纸，群里教什么学什么） | 低 |
-| 30 | `persona-zhainan.json` | 群友版：宅女鲸鲸（普通群友，去人机感） | 中低 |
-| 40 | `persona-dafeiyu.json` | 群友版：大肥鱼（串子 + 锐评） | 中 |
-| 50 | `persona-jingjing.json` | 群友版：鲸鲸有性子版（人味规则 + 贴吧老哥模式） | 高 |
-| 60 | `persona-tieba.json` | 群友版：贴吧老油子（嘴硬心软） | 很高（本地娱乐，不进发行包） |
+| 20 | `persona-baili.json` | 白璃（一张白纸，群里教什么学什么） | 低 |
+| 30 | `persona-zhainan.json` | 宅女鲸鲸（普通群友，去人机感） | 中低 |
+| 40 | `persona-dafeiyu.json` | 大肥鱼（串子 + 锐评） | 中 |
+| 50 | `persona-jingjing.json` | 鲸鲸有性子版（人味规则 + 贴吧老哥模式） | 高 |
+| 60 | `persona-tieba.json` | 贴吧老油子（嘴硬心软） | 很高（本地娱乐，不进发行包） |
 | 70 | `persona-fight.json` | 吵架大赛：火力全开 | 极高（本地娱乐，不进发行包） |
 
 ## 文件格式

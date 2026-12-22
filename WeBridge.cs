@@ -505,6 +505,7 @@ internal sealed partial class WorkspaceWindow : Window
         if (currentPage == "persona" && !ConfirmDiscardPersona()) return;
         guideStep = step;
         guideStatus = null;
+        refreshNickname = null;
         ShowGuideProgress();
         personaDraftDirty = null;
         currentPage = key;
@@ -560,6 +561,7 @@ internal sealed partial class WorkspaceWindow : Window
     private void Status()
     {
         if (guideStatus != null) guideStatus();
+        if (refreshNickname != null) refreshNickname();
         topState.Text = "微信桥接  ·  " + bridgeStatus;
         if (bridgeValue != null) bridgeValue.Text = bridgeStatus;
         if (engineValue != null) engineValue.Text = engineStatus;
@@ -679,6 +681,58 @@ internal sealed partial class WorkspaceWindow : Window
         page.Children.Add(Gap(12));
     }
 
+    private List<Dictionary<string,object>> BuiltInPersonas()
+    {
+        return OriginalPresets().Concat(Presets()).ToList();
+    }
+
+    private List<Dictionary<string,object>> PersonaChoices(List<Dictionary<string,object>> builtIn)
+    {
+        return builtIn.Concat(Items(Value(settings, "savedPersonas"))).ToList();
+    }
+
+    private Action refreshNickname;
+
+    private string ReplyNickname()
+    {
+        string nickname = liveAccountName.Trim();
+        if (bridgeState != "running" || !windowVerified || SelectedAccountId.Length == 0 ||
+            nickname == SelectedAccount || nickname == SelectedAccountId ||
+            nickname.StartsWith("wxid_", StringComparison.OrdinalIgnoreCase)) return "";
+        return nickname;
+    }
+
+    private UIElement PersonaNameField(TextBox name, bool verify = false)
+    {
+        AutomationProperties.SetName(name, "助手名字");
+        var use = Action("使用微信昵称", delegate {
+            string nickname = ReplyNickname();
+            if (nickname.Length > 0) name.Text = nickname;
+        });
+        use.Margin = new Thickness(8,0,0,0);
+        use.Padding = new Thickness(9,5,9,5);
+        var line = new DockPanel();
+        DockPanel.SetDock(use, Dock.Right);
+        line.Children.Add(use);
+        line.Children.Add(name);
+        var hint = HelpText("");
+        Action refresh = delegate {
+            string nickname = ReplyNickname();
+            bool known = nickname.Length != 0;
+            bool same = known && name.Text.Trim() == nickname;
+            use.Visibility = known ? Visibility.Visible : Visibility.Collapsed;
+            use.IsEnabled = !same;
+            hint.Foreground = Brush(same ? "#0F665C" : "#9C4542");
+            hint.Text = same ? "已与回复账号的微信昵称一致。若群里另设了昵称，也请核对。"
+                : (known ? "当前回复账号的微信昵称是「" + nickname + "」。" : "") +
+                  "请与电脑上负责回复的微信昵称保持一致，避免群聊漏回 @。不要填主人名字或 wxid。";
+        };
+        if (!verify) refreshNickname = refresh;
+        name.TextChanged += delegate { refresh(); };
+        refresh();
+        return Column(Label("助手名字",13,true),Gap(5),line,Gap(5),hint,Gap(12));
+    }
+
     private UIElement PersonaPage(bool verifyPresets = false)
     {
         var wrap = Page("人设", "同一套人设用于微信聊天、工具任务和本机试聊。");
@@ -688,18 +742,19 @@ internal sealed partial class WorkspaceWindow : Window
         bool startsCustom = Text(current, "promptMode") == "custom";
         var mode = new ComboBox { ItemsSource = new[] { "预设和字段", customTitle }, SelectedIndex = startsCustom ? 1 : 0 };
         Field(card, "编辑方式", mode);
-        var originals = OriginalPresets().ToList();
-        var builtIn = originals.Concat(Presets()).ToList();
-        var choices = builtIn.Concat(Items(Value(settings, "savedPersonas"))).ToList();
-        var presets = new ComboBox { ItemsSource = choices.Select(row => Text(row, "label")).ToList(), SelectedIndex = -1 };
+        var builtIn = BuiltInPersonas();
+        var choices = PersonaChoices(builtIn);
+        var presets = new ComboBox { ItemsSource = choices.Select(PersonaTitle).ToList(), SelectedIndex = -1 };
         Field(card, "从预设载入", presets);
+        var name = Editor(Text(current, "name"), false);
+        card.Children.Add(PersonaNameField(name, verifyPresets));
         var standardPanel = new StackPanel();
         var customPanel = new StackPanel();
         card.Children.Add(standardPanel);
         card.Children.Add(customPanel);
         var fullPrompt = Editor(Text(current, "fullPrompt"), true, 260);
         var customName = Editor(Text(current, "fullPromptLabel", startsCustom ? Text(current, "label") : ""), false);
-        customPanel.Children.Add(Label("在这里写完整的人设。WeBridge 会在前面加上工具和权限规则。", 12, false, "#617A75"));
+        customPanel.Children.Add(Label("完整自定义模式下，模型按下方提示词扮演角色。改助手名字后，请同步修改提示词里的称呼。", 12, false, "#617A75"));
         Field(customPanel, "自定义提示词", fullPrompt);
         Field(customPanel, "预设名称（可选）", customName);
         System.Action updateMode = delegate
@@ -710,7 +765,6 @@ internal sealed partial class WorkspaceWindow : Window
         };
         mode.SelectionChanged += delegate { updateMode(); };
         updateMode();
-        var name = Editor(Text(current, "name"), false);
         var personality = Editor(Text(current, "personality"), true, 72);
         var style = Editor(Text(current, "style"), true, 66);
         var relationship = Editor(Text(current, "relationship"), true, 60);
@@ -728,7 +782,6 @@ internal sealed partial class WorkspaceWindow : Window
         var roast = Toggle("对本人使用顶嘴人格", Preference(current, "masterRoast"));
         var preserved = current;
         var identityLeft = new StackPanel();
-        Field(identityLeft, "名字", name);
         Field(identityLeft, "职业", job);
         Field(identityLeft, "外观", looks);
         Field(identityLeft, "性格", personality);
@@ -807,7 +860,7 @@ internal sealed partial class WorkspaceWindow : Window
         };
         if (verifyPresets)
         {
-            if (originals.Count == 0) throw new InvalidDataException("缺少随包的人设预设。");
+            if (!builtIn.Any(p => Text(p,"name") == "大肥鱼")) throw new InvalidDataException("缺少随包的人设预设。");
             for (int index = 0; index < builtIn.Count; index++)
             {
                 presets.SelectedIndex = index;
@@ -837,7 +890,7 @@ internal sealed partial class WorkspaceWindow : Window
         {
             var applied = Persona();
             string modeLabel = Text(applied, "promptMode") == "custom" ? "完全自定义" : "预设和字段";
-            activePersona.Text = "已保存的人设 · " + Text(applied, "label", Text(applied, "name", "小澄")) + " · " + modeLabel;
+            activePersona.Text = "已保存的人设 · " + PersonaTitle(applied) + " · " + modeLabel;
             draftState.Text = isDirty() ? "有未保存的修改" : "修改保存后在下一轮生效";
             feedback.Text = "";
         };
@@ -875,9 +928,9 @@ internal sealed partial class WorkspaceWindow : Window
         }, "AccentAction");
         System.Action reloadPresets = delegate
         {
-            choices = builtIn.Concat(Items(Value(settings, "savedPersonas"))).ToList();
+            choices = PersonaChoices(builtIn);
             changingPreset = true;
-            presets.ItemsSource = choices.Select(row => Text(row, "label")).ToList();
+            presets.ItemsSource = choices.Select(PersonaTitle).ToList();
             presets.SelectedIndex = -1;
             loadedPreset = -1;
             changingPreset = false;
@@ -916,6 +969,33 @@ internal sealed partial class WorkspaceWindow : Window
     {
         string remark = Text(row, "remark");
         return remark.Length == 0 ? Text(row, "name", "微信会话") : remark;
+    }
+
+    private const string GroupRenameTip = "请先在微信打开群右上角「… → 群聊名称」，把默认的「群聊」改成好辨认的名字，例如「周末小队」，再回来重新选择。";
+
+    private static bool NeedsGroupName(string id, string name)
+    {
+        if (!id.EndsWith("@chatroom")) return false;
+        name = name.Trim();
+        return name.Length == 0 || name == id || name == "微信会话" ||
+            System.Text.RegularExpressions.Regex.IsMatch(name, @"^(群聊|聊群|未命名群聊)\s*([（(]\s*\d+\s*人?\s*[)）])?$");
+    }
+
+    private TextBlock GroupNameHint(ComboBox picker)
+    {
+        var hint = HelpText("");
+        hint.Margin = new Thickness(0,0,0,9);
+        Action refresh = delegate {
+            string id = Selected(picker);
+            var entry = contacts.FirstOrDefault(row => Text(row,"wxid") == id);
+            bool warn = NeedsGroupName(id,Text(entry,"name"));
+            hint.Text = warn ? GroupRenameTip : "接群前，请先把默认的「群聊」改成一个明确、好搜索的群名。";
+            hint.Foreground = Brush(warn ? "#9C4542" : "#52686B");
+            hint.Visibility = id.Length == 0 || warn ? Visibility.Visible : Visibility.Collapsed;
+        };
+        picker.SelectionChanged += delegate { refresh(); };
+        refresh();
+        return hint;
     }
 
     private void FilterContacts()
@@ -1161,6 +1241,7 @@ internal sealed partial class WorkspaceWindow : Window
         contactPicker = new ComboBox();
         Field(controls, "搜索联系人或群名", contactSearch);
         Field(controls, "选择聊天", contactPicker);
+        controls.Children.Add(GroupNameHint(contactPicker));
         contactSearch.TextChanged += delegate { FilterContacts(); };
         var groupMode = new ComboBox { ItemsSource = new[] { "被 @ 时回复", "收到消息就回复" }, SelectedIndex = 0 };
         Field(controls, "群聊回复方式", groupMode);
@@ -1220,6 +1301,9 @@ internal sealed partial class WorkspaceWindow : Window
             var information = Column(Label(name, 14, true), Label(enabled ? mode : "已暂停", 12, false, "#52686B"), Gap(5));
             if (isGroup)
             {
+                var live = contacts.FirstOrDefault(c => Text(c,"wxid") == id);
+                if (NeedsGroupName(id,Text(live,"name",name)))
+                    information.Children.Add(HelpText("此群还没有明确的群名。请在微信的「… → 群聊名称」中改名，方便定位发送窗口。","#9C4542"));
                 var replyMode = new ComboBox { ItemsSource = new[] { "被 @ 时回复", "收到消息就回复" },
                     SelectedIndex = Text(captured, "mode", "at") == "at" ? 0 : 1 };
                 replyMode.SelectionChanged += delegate

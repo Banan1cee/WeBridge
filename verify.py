@@ -958,19 +958,21 @@ class WeChatSendVerification(unittest.TestCase):
             operation = import_module('send_attempt')
 
             for restores, has_controls, title in ((True, True, 'ready'), (True, False, ''), (False, False, ''),
-                                                   (True, True, 'late'), (True, True, 'wrong')):
+                                                   (True, True, 'late'), (True, True, 'wrong'),
+                                                   (True, True, 'packaged'), (True, False, 'packaged')):
                 with self.subTest(restores=restores, has_controls=has_controls, title=title):
                     runtime = sender.SenderMixin()
                     restored = False
+                    engine.WEBRIGE_NATIVE_UIA = title != 'packaged'
                     refreshed = 0
                     uia = Mock(current_chat=Mock(return_value='测试群'), send_text=Mock(return_value=True))
                     uia._chat_input.return_value.GetValuePattern.return_value.Value = ''
 
                     def get_uia(refresh=False):
                         nonlocal refreshed
-                        if restored and refresh:
+                        if restored and (refresh or title == 'packaged'):
                             refreshed += 1
-                            if has_controls and refreshed >= 2:
+                            if has_controls and (refreshed >= 2 or title == 'packaged'):
                                 return uia
                         return None
 
@@ -987,7 +989,7 @@ class WeChatSendVerification(unittest.TestCase):
                     runtime.gui = SimpleNamespace(_get_uia=Mock(side_effect=get_uia))
                     runtime.gui_lock = threading.RLock()
                     runtime.send_lock = threading.Lock()
-                    runtime.UIA_CACHE = {'u': None}
+                    runtime.UIA_CACHE = {'u': Mock() if title == 'packaged' else None}
                     runtime.chat_paused = runtime.is_self_chat = lambda *_: False
                     runtime.group_is_alive = runtime.account_send_allowed = lambda *_: True
                     runtime.send_policy_allows = runtime.sticker_quarantine_allows = lambda *_: True
@@ -1019,7 +1021,10 @@ class WeChatSendVerification(unittest.TestCase):
                         self.assertEqual(runtime.send_text('测试回复', '测试群', 'test@chatroom'),
                                          has_controls and title != 'wrong')
                     runtime.keyboard_send.assert_not_called()
-                    self.assertTrue(all(c.kwargs.get('refresh') for c in runtime.gui._get_uia.call_args_list))
+                    if title == 'packaged' and restores:
+                        runtime.gui._get_uia.assert_called_once_with(refresh=False)
+                    else:
+                        self.assertTrue(all(c.kwargs.get('refresh') for c in runtime.gui._get_uia.call_args_list))
                     if title in ('late', 'wrong'):
                         uia.open_chat.assert_called_once_with(['测试群'])
                         uia.back_to_chat_tab.assert_not_called()
@@ -3867,9 +3872,9 @@ with patch.object(entry,'settings_at',return_value={'wechatAccount':'owner'}), \
             (self.directory / 'config.json').write_text(json.dumps(config_for_bridge({}, 'test-token')), encoding='utf-8')
             code = ('import sys; sys.path.insert(0, "."); import bridge_entry as entry; '
                     'from wechatauto import WeChatDB, WeChatGUI; '
-                    'assert entry.bridge.WEBRIGE_NATIVE_UIA and entry.bridge.WEBRIGE_UIA_ONLY; '
+                    'assert entry.bridge.WEBRIGE_UIA_ONLY; '
                     'assert entry.bridge.WEBRIGE_REQUIRE_WINDOW_OWNERSHIP; '
-                    'assert entry.os.environ.get("WEBRIGE_NATIVE_UIA") == "1"; '
+                    'assert entry.bridge.WEBRIGE_NATIVE_UIA == (entry.os.environ.get("WEBRIGE_NATIVE_UIA") == "1"); '
                     'entry.WeBridge.warmup(None); '
                     'assert entry.bridge.BACKGROUND_SEND is False; '
                     'assert entry.bridge.bridge_config.wechat_token(entry.bridge.CURRENT_CONFIG) == "test-token"')

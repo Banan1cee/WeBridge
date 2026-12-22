@@ -20,7 +20,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("WeBridge")]
 [assembly: System.Reflection.AssemblyProduct("WeBridge")]
-[assembly: System.Reflection.AssemblyVersion("1.3.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.3.5.0")]
 
 internal static class Program
 {
@@ -1413,8 +1413,8 @@ internal sealed partial class WorkspaceWindow : Window
             tools.Visibility = assistant ? Visibility.Visible : Visibility.Collapsed;
             foreach (var pair in options) pair.Value.IsChecked = keys.Contains(pair.Key);
             details.Text = assistant ? "只用下方授权的工具，成果回到原聊天。"
-                : engine == "workbuddy" ? "快速问答，图片只识别文字。不开文件工具。" : "可聊天、看图，不开放文件工具。";
-            if (assistant && engine == "workbuddy") details.Text += " 通过快速问答处理文档和图片文字。";
+                : engine == "workbuddy" ? "使用问答模式，图片只识别文字。不开文件工具。" : "可聊天、看图，不开放文件工具。";
+            if (assistant && engine == "workbuddy") details.Text += " 通过问答模式处理文档和图片文字。";
             if (assistant && keys.Contains("research") && engine != "deepseek" && engine != "doubao")
                 details.Text += " 联网选项已保留，当前引擎不启用。";
             updating = false;
@@ -1804,7 +1804,7 @@ internal sealed partial class WorkspaceWindow : Window
             advancedCard.Visibility = EditingDesktopApp ? Visibility.Collapsed : Visibility.Visible;
             appHint.Visibility = EditingDesktopApp ? Visibility.Visible : Visibility.Collapsed;
             appHint.Text = Selected(enginePicker) == "doubao" ? "对话和文件任务可分别选择豆包模式。工作区用于微信附件和成果，豆包项目在客户端内管理。"
-                : "群聊和好友使用快速问答，助手工具由 WeBridge 执行。主人私聊和本机试聊使用工作任务。";
+                : "群聊和好友使用「仅问答」或「快速问答」，助手工具由 WeBridge 执行。主人私聊和本机试聊使用工作任务。";
         };
         fillPath();
         updateVisibility();

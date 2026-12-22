@@ -145,7 +145,7 @@ internal sealed partial class WorkspaceWindow
                 case "workbuddy":
                     app = "WorkBuddy"; url = "https://www.workbuddy.cn/";
                     create = "点左侧「新建任务」";
-                    step = "展开最近任务列表。接入群聊或好友时请留空分组，确认有带「免费」的快速问答。";
+                    step = "展开最近任务列表。接入群聊或好友时请留空分组，确认「更多操作 → 模式」里有「仅问答」，或有「快速问答」入口。";
                     finish = "任务输入框空白、没有任务正在生成时，保持窗口展开，切回 WeBridge。";
                     break;
                 default:
@@ -165,7 +165,7 @@ internal sealed partial class WorkspaceWindow
             download.ToolTip = url;
             advice.Child = Column(QuickStep("1", "安装并登录 " + app, "打开 Windows 客户端，按提示登录。点任务栏里的应用图标，把窗口切到最前面。"),
                 download, Gap(10), QuickStep("2", create, step), Gap(14), QuickStep("3", "找到空白输入框", finish));
-            effect.Text = engine == "workbuddy" ? "群聊和好友用快速问答，助手工具由 WeBridge 执行。只有主人私聊和本机试聊走工作任务。"
+            effect.Text = engine == "workbuddy" ? "群聊和好友用问答模式，助手工具由 WeBridge 执行。只有主人私聊和本机试聊走工作任务。"
                 : "保存后，所有已接入聊天都用这个引擎，各聊天的权限保持不变。";
             preview.Child = EngineExample(engine, app);
         };

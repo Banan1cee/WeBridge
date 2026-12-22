@@ -403,7 +403,7 @@ class LoopMixin:
             try:
                 resting = False
                 uia_now = None
-                if getattr(G, 'WEBRIGE_NATIVE_UIA', False):
+                if getattr(G, 'WEBRIGE_NATIVE_UIA', False) or getattr(G, 'WEBRIGE_UIA_ONLY', False):
                     busy = G.SEND_STATE.get('active') or self.foreground_is_moments()
                     selected = self.ACCOUNT.get('verified') if busy else self.selected_window_ready()
                     if selected and self.ACCOUNT.get('verified') and self.wechat_window_alive():

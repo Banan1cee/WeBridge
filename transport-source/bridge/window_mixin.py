@@ -142,7 +142,7 @@ class WindowMixin:
                 h = self.find_weixin_hwnd()
             if not (h and win32gui.IsWindow(h)):
                 return False
-            if getattr(G, 'WEBRIGE_NATIVE_UIA', False):
+            if getattr(G, 'WEBRIGE_NATIVE_UIA', False) or getattr(G, 'WEBRIGE_UIA_ONLY', False):
                 import ctypes
 
                 return not ctypes.windll.user32.IsHungAppWindow(ctypes.c_void_p(h))
@@ -167,7 +167,7 @@ class WindowMixin:
                     return '没有微信主窗（未登录或已退出）'
             if not win32gui.IsWindow(h):
                 return '主窗句柄失效（微信可能自更新/重启过）'
-            if getattr(G, 'WEBRIGE_NATIVE_UIA', False) and not self.wechat_window_alive():
+            if not self.wechat_window_alive():
                 return '微信主窗口无响应'
             if win32gui.IsIconic(h):
                 return '已最小化'
@@ -203,7 +203,7 @@ class WindowMixin:
         所以它只作为「后台发送失败后」的第二次尝试。
         """
         hwnd = int(self.ACCOUNT.get('hwnd') or 0)
-        if getattr(G, 'WEBRIGE_NATIVE_UIA', False):
+        if getattr(G, 'WEBRIGE_NATIVE_UIA', False) or getattr(G, 'WEBRIGE_UIA_ONLY', False):
             from window_activation import await_attachment_foreground
             import win32gui
 

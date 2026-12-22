@@ -227,7 +227,7 @@ internal sealed partial class WorkspaceWindow
         return Example(group ? "群聊回复" : "好友私聊",new[] { "触发方式","聊天权限","以后调整" },
             new[] { at ? "请用微信的 @ 功能选中小号。主人在群里发言，也只使用这个群的权限。" :
                     group ? "现在选了「收到消息就回复」。即使没有 @，也可能触发回复。" : "好友不用 @。每条私聊和每个群各自保存对话。",
-                engine == "workbuddy" ? "选择助手模式，WeBridge 可读取授权文档并回传。WorkBuddy 需支持免费快速问答，图片只提取文字。" :
+                engine == "workbuddy" ? "选择助手模式，WeBridge 可读取授权文档并回传。WorkBuddy 需支持仅问答或快速问答，图片只提取文字。" :
                     "助手模式默认开启处理附件。群里的主人和其他成员一样，只能用本群获准的工具。",
                 "需要检索资料时，在已接入里单独授权一个文件夹。随时可切回聊天模式或暂停回复。" },
             delegate(int tab) {

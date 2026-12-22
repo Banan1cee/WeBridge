@@ -231,14 +231,15 @@ class SenderMixin:
                 self.UIA_CACHE['u'] = None
             return False
         u = self.UIA_CACHE['u']
+        verified = getattr(G, 'WEBRIGE_NATIVE_UIA', False) or getattr(G, 'WEBRIGE_UIA_ONLY', False)
         try:
             attempts = 4 if refresh else 1
             for attempt in range(attempts):
                 with self.gui_lock:
-                    if getattr(G, 'WEBRIGE_NATIVE_UIA', False):
+                    if verified:
                         self.UIA_CACHE['u'] = u = None
                     fresh = self.gui._get_uia(refresh=refresh) if self.gui is not None else None
-                    if refresh or fresh is not None or getattr(G, 'WEBRIGE_NATIVE_UIA', False):
+                    if refresh or fresh is not None or verified:
                         u = fresh
                     self.UIA_CACHE['u'] = u
                     if (u is None and refresh and attempt == 1 and getattr(G, 'WEBRIGE_NATIVE_UIA', False)
@@ -258,17 +259,16 @@ class SenderMixin:
                 else:
                     break
         except Exception:
-            u = None if refresh or getattr(G, 'WEBRIGE_NATIVE_UIA', False) else self.UIA_CACHE['u']
+            u = None if refresh or verified else self.UIA_CACHE['u']
         if u is None:
             shell = getattr(self.gui, 'last_uia_state', '') == 'shell'
             operation.record('not_sent', 'uia_tree_not_ready' if shell else 'uia_unavailable')
             return False
-        if G.BACKGROUND_SEND and not getattr(G, 'WEBRIGE_NATIVE_UIA', False):
+        if G.BACKGROUND_SEND and not verified:
             self.install_quiet_uia(u)
         keys = self.aliases_for(username, who) if username else [who]
         try:
-            native = getattr(G, 'WEBRIGE_NATIVE_UIA', False)
-            if native:
+            if verified:
                 window = self.snapshot_win_state()
                 if not window['hwnd'] or window['fg'] != window['hwnd']:
                     operation.record('cancelled', 'uia_foreground_lost')
@@ -285,11 +285,11 @@ class SenderMixin:
             if not hit_cur and username:
                 hit_cur = bool(cur) and self.open_cache.get(username) == cur
             if not hit_cur:
-                # open_chat reads the title once after clicking. In native
+                # open_chat reads the title once after clicking. In verified
                 # mode let the live identity check below wait for a late title
                 # instead of opening the same conversation a second time.
                 opened = u.open_chat(keys)
-                if not opened and not native:
+                if not opened and not verified:
                     try:
                         u.back_to_chat_tab()
                     except Exception:
@@ -297,7 +297,7 @@ class SenderMixin:
                     if not operation.reserve('uia_reopen') or not u.open_chat(keys):
                         operation.record('not_sent', 'uia_target_unverified')
                         return False
-                if username and (opened or not native):
+                if username and (opened or not verified):
                     try:
                         self.open_cache[username] = u.current_chat() or ''
                         G.log('UIA 已切到会话：', G.safe_name(self.open_cache[username]))
@@ -310,14 +310,14 @@ class SenderMixin:
                     or not self.sticker_quarantine_allows(username, who)):
                 operation.record('cancelled', 'uia_gate_changed')
                 return False
-            if not native and not is_blank(input_value(u)):
+            if not verified and not is_blank(input_value(u)):
                 raise G.DraftDirtyError('UIA 输入框有草稿或不可读，本条不输入')
             if require_foreground or getattr(G, 'MOMENTS_FORCE_FOREGROUND', False):
                 window = self.snapshot_win_state()
                 if not window['hwnd'] or window['fg'] != window['hwnd']:
                     operation.record('cancelled', 'uia_foreground_lost')
                     return False
-            if native:
+            if verified:
                 if hasattr(self, 'delivery_progress'):
                     self.delivery_progress('editor')
                 handled = self.send_verified_uia_text(u, text, who, username, keys, operation)
@@ -1390,7 +1390,8 @@ class SenderMixin:
             t_start = G.time.time()
             allow_mark_dead = True
             foreground_fallback = False
-            if not getattr(G, 'WEBRIGE_NATIVE_UIA', False) and G.BACKGROUND_SEND and G.BG_SEND.get('enabled', True):
+            if (not getattr(G, 'WEBRIGE_NATIVE_UIA', False) and not getattr(G, 'WEBRIGE_UIA_ONLY', False)
+                    and G.BACKGROUND_SEND and G.BG_SEND.get('enabled', True)):
                 G.SEND_STATE['start'] = G.time.time()
                 try:
                     if self.bg_send(text, chat_display_name, chat_username):
@@ -1430,16 +1431,17 @@ class SenderMixin:
                     G.log('初始化微信窗口驱动…')
                     self.gui = self.new_window_driver()
             self.bind_gui_window(self.gui)
-            if getattr(G, 'WEBRIGE_NATIVE_UIA', False):
+            native = getattr(G, 'WEBRIGE_NATIVE_UIA', False)
+            if native or getattr(G, 'WEBRIGE_UIA_ONLY', False):
                 # Restore the selected account once. Retry only discovery,
                 # never replay open_chat, clipboard input or submission.
                 operation.record('not_sent', 'uia_foreground_unavailable')
-                def submit_native():
+                def submit_verified():
                     return self.uia_send(text, chat_display_name, chat_username,
-                                         require_foreground=True, refresh=True)
+                                         require_foreground=True, refresh=native)
                 try:
                     handled = self.force_send_foreground(
-                        lambda: prepared_adapter(operation, 'uia', submit_native), require_foreground=True)
+                        lambda: prepared_adapter(operation, 'uia', submit_verified), require_foreground=True)
                 except (G.ChatIdentityError, G.DraftDirtyError) as exc:
                     G.log_error('会话或草稿核对没通过，本条未发送：', type(exc).__name__)
                     return False

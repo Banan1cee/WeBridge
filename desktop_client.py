@@ -140,7 +140,12 @@ foreach ($root in $roots) {
                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         for line in result.stdout.splitlines():
             path = Path(line.strip())
-            if path.is_absolute() and path.name.casefold() == binary and path.is_file():
+            names = {binary}
+            if key == 'workbuddy':
+                # 5.12+ 的 WorkBuddy 把 Electron 主体改名为 WorkBuddy-app.exe，
+                # 快捷方式仍指向启动器 WorkBuddy.exe；直接指向主体的快捷方式也要认。
+                names.add('workbuddy-app.exe')
+            if path.is_absolute() and path.name.casefold() in names and path.is_file():
                 return path.resolve(strict=True)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -232,6 +237,11 @@ class WindowsApp:
         self.clipboard, self.windows, self.processes = win32clipboard, win32gui, win32process
         self.label, self.executable = label, executable
         self.allowed = {executable, executable.parent / 'app' / executable.name}
+        if label == APPS['workbuddy'][0]:
+            # WorkBuddy 5.12+ 采用版本目录：快捷方式指向启动器 WorkBuddy.exe，
+            # 实际承载窗口的是 versions/<版本>/WorkBuddy-app.exe。
+            self.allowed.add(executable.with_name('WorkBuddy-app.exe'))
+            self.allowed.update(executable.parent.glob('versions/*/WorkBuddy-app.exe'))
         self.hwnd = 0
         self.pid = 0
         self.clipboard_restore_failed = False
@@ -459,8 +469,10 @@ class WindowsApp:
         trigger.SetFocus()
         self.invoke(trigger)
         for _ in range(9):
+            # WorkBuddy 5.11 的模型下拉是 Radix 浮层，外层包裹节点在 UIA 里标为
+            # 离屏；默认遍历会跳过离屏节点及其子树，于是菜单明明展开了也找不到。
             menus = self.find(self.document(), lambda item: item.ControlTypeName == 'MenuControl'
-                              and item.Name == label)
+                              and item.Name == label, include_offscreen=True)
             if len(menus) == 1:
                 return label, menus[0]
             time.sleep(0.15)
@@ -483,7 +495,7 @@ class WindowsApp:
     def close_options(self, key, task):
         trigger = self.model_trigger(key, task)
         menus = self.find(self.document(), lambda item: item.ControlTypeName == 'MenuControl'
-                          and item.Name == trigger.Name)
+                          and item.Name == trigger.Name, include_offscreen=True)
         if len(menus) == 1:
             self.invoke(trigger)
 
@@ -505,7 +517,7 @@ class WindowsApp:
         for _ in range(6):
             controls = self.find(self.document(), lambda item: item.IsEnabled
                                  and item.ControlTypeName in ('MenuItemControl', 'RadioButtonControl')
-                                 and item.Name.casefold() in EFFORT_LEVELS)
+                                 and item.Name.casefold() in EFFORT_LEVELS, include_offscreen=True)
             if controls:
                 return current, {item.Name: item for item in controls}
             time.sleep(0.15)
@@ -1221,10 +1233,21 @@ class WorkBuddyWindow(WindowsApp):
             editor = None
         if editor is not None:
             self.check_empty_draft(editor, owns_draft)
-        tabs = self.find(doc, lambda control: control.ControlTypeName == 'TabItemControl'
-                         and control.Name == '新建任务')
-        if len(tabs) != 1 or not tabs[0].IsEnabled:
-            raise AcpError('无法核验 WorkBuddy 的新建任务入口。')
+        # 客户端刚启动时页面先渲染出 DocumentControl，导航里的「新建任务」稍后才出现；
+        # 这里等到入口真正可用再判断，避免把启动慢误报成入口不可核验。
+        deadline = time.monotonic() + 12
+        while True:
+            tabs = self.find(doc, lambda control: control.ControlTypeName == 'TabItemControl'
+                             and control.Name == '新建任务')
+            if len(tabs) == 1 and tabs[0].IsEnabled:
+                break
+            if time.monotonic() >= deadline:
+                raise AcpError('无法核验 WorkBuddy 的新建任务入口。')
+            time.sleep(0.25)
+            try:
+                doc = self.document()
+            except (AcpError, COMError):
+                pass
         legacy = tabs[0].GetPattern(self.uia.PatternId.LegacyIAccessiblePattern)
         if legacy and legacy.DefaultAction.casefold() in ('点击', 'click', 'press'):
             legacy.DoDefaultAction()

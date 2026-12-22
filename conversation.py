@@ -17,7 +17,7 @@ import time
 from acp_client import AcpError, SessionResumeError, TurnInterrupted
 from attachments import bounded_file, copy_attachment, make_directory, media_item, safe_name, validate_document
 from file_requests import FileMemory, Request as FileRequest, SEND as SEND_REQUEST, STOP as STOP_SEND, EDIT, FORMAT, PHOTO_EDIT, reference_only
-from desktop_client import APPS
+from desktop_client import APPS, WorkBuddyAccessError
 import delivery_status as delivery
 from media_features import choose_sticker, choose_voice, sticker_enabled, voice_config
 from persona_engine import compose
@@ -205,6 +205,8 @@ ENGINE_FAILURE_PATTERNS = (
 
 def engine_failure_text(error, owner=True):
     """把引擎异常翻译成能直接发到微信的话。内部报错原文只进诊断日志。"""
+    if owner and isinstance(error, WorkBuddyAccessError):
+        return '这条未提交。请展开 WorkBuddy 窗口。如果仍无法连接，请从托盘退出 WorkBuddy，再从开始菜单普通打开。'
     if isinstance(error, SessionResumeError):
         return ('原引擎会话暂时无法恢复，这条还没提交。可在 WeBridge 的「聊天记录」重连该会话。'
                 if owner else '原引擎会话暂时无法恢复，这条还没提交。请联系管理员在 WeBridge 里重连。')

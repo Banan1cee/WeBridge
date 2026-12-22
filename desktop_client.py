@@ -222,6 +222,80 @@ def saved_session(value):
     return None
 
 
+WORKBUDDY_ID = re.compile(r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}')
+
+
+def workbuddy_turn(token, session_id='', *, since=0, projects=None):
+    """Recover a native task by our exact request, never by recency or title alone."""
+    if (not isinstance(token, str) or not SESSION_TOKEN.fullmatch(token)
+            or not isinstance(session_id, str) or (session_id and not WORKBUDDY_ID.fullmatch(session_id))):
+        return None
+    root = projects or Path.home() / '.workbuddy' / 'projects'
+    marker = token.encode('ascii')
+    markers = tuple(f'{name}-REQUEST-{token}' for name in TASK_MARKERS)
+    candidates = []
+    try:
+        for folder in root.glob('*-WorkBuddy-20*'):
+            if not re.search(r'-WorkBuddy-20\d\d(?:-\d\d){5}$', folder.name, re.I):
+                continue
+            if folder.is_symlink() or getattr(folder, 'is_junction', lambda: False)():
+                continue
+            for path in folder.glob((session_id or '*') + '.jsonl'):
+                if not WORKBUDDY_ID.fullmatch(path.stem) or path.is_symlink():
+                    continue
+                mtime = path.stat().st_mtime
+                if mtime >= since - 2:
+                    candidates.append((mtime, path))
+    except OSError:
+        return None
+    found = None
+    # Only read recent tails, never recurse into tool output or project files.
+    for _, path in sorted(candidates, reverse=True)[:96]:
+        try:
+            with path.open('rb') as stream:
+                start = max(0, stream.seek(0, 2) - 1024 * 1024)
+                # Long-running tasks keep the auto-generated title at the start of the log.
+                head = b''
+                stream.seek(start)
+                if start:
+                    stream.readline(1024 * 1024)
+                data = stream.read(1024 * 1024)
+                if marker not in data:
+                    continue
+                if start:
+                    stream.seek(0)
+                    head = stream.read(min(128 * 1024, start))
+        except OSError:
+            continue
+        title, matched, answer = '', False, ''
+        title_lines = [line for line in head.splitlines() if b'"ai-title"' in line]
+        for line in title_lines + data.splitlines():
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(row, dict) or row.get('sessionId') != path.stem:
+                continue
+            if row.get('type') == 'ai-title' and isinstance(row.get('aiTitle'), str):
+                title = row['aiTitle'].strip()[:240]
+            if row.get('type') != 'message' or not isinstance(row.get('content'), list):
+                continue
+            parts = [p for p in row['content'] if isinstance(p, dict) and isinstance(p.get('text'), str)]
+            if row.get('role') == 'user':
+                # The 5.11 client prepends context to the query. 5.13 puts it in separate blocks.
+                queries = [p['text'].partition('<user_query>')[2] for p in parts if p.get('type') == 'input_text']
+                matched = any(q.partition('\n')[0].rstrip('\r') in markers and q.rstrip().endswith('</user_query>')
+                              for q in queries)
+                answer = ''
+            elif matched and row.get('role') == 'assistant':
+                answer = result_text([p['text'] for p in parts if p.get('type') == 'output_text'], token)
+        if matched:
+            if found is not None:
+                return None
+            found = {'id': path.stem, 'title': title, 'answer': answer}
+    return found
+
+
 def draft_fingerprint(text):
     # WorkBuddy 新任务模式会把首行当标题，标记不一定在开头，按子串找。
     match = re.search(r'WEBRID?GE-(?:REQUEST|RESULT)-([a-f0-9]{12})', text or '')
@@ -322,6 +396,8 @@ class WindowsApp:
                 minimized.clear()
                 g.EnumWindows(find, None)
         candidates = titled or hits
+        if not candidates and len(minimized) == 1 and self.label == APPS['workbuddy'][0]:
+            raise WorkBuddyAccessError('WorkBuddy 已运行，但主窗口仍最小化。请展开窗口，并确认两个程序都以普通权限运行。')
         if len(candidates) != 1:
             raise AcpError(f'请在本机打开并登录{self.label}，保留一个主窗口。')
         self.hwnd = candidates[0]
@@ -377,6 +453,10 @@ class WindowsApp:
                 any_docs = self.find(node, lambda control: control.ControlTypeName == 'DocumentControl')
                 if len(any_docs) == 1:
                     found = any_docs
+            if not found and self.label == APPS['workbuddy'][0]:
+                # Electron may flag a wrapper as offscreen while its child document is visible.
+                found = self.find(node, lambda c: c.ControlTypeName == 'DocumentControl'
+                                  and not c.IsOffscreen and self.is_app_document(c), include_offscreen=True)
             return found
         docs = app_docs(root)
         if len(docs) != 1 and os.name == 'nt':
@@ -392,13 +472,20 @@ class WindowsApp:
                     pass
             try:
                 from ctypes import wintypes
-                send = ctypes.windll.user32.SendMessageTimeoutW
+                workbuddy = self.label == APPS['workbuddy'][0]
+                user32 = ctypes.WinDLL('user32', use_last_error=True) if workbuddy else ctypes.windll.user32
+                send = user32.SendMessageTimeoutW
                 send.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
                                  wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
                 send.restype = ctypes.c_ssize_t
                 for _ in range(10):
                     result = ctypes.c_size_t()
-                    send(self.hwnd, 0x003D, 0, -4, 0x0002, 1500, ctypes.byref(result))
+                    if workbuddy:
+                        ctypes.set_last_error(0)
+                    ok = send(self.hwnd, 0x003D, 0, -4, 0x0002, 1500, ctypes.byref(result))
+                    if workbuddy and not ok and ctypes.get_last_error() == 5:
+                        raise WorkBuddyAccessError('Windows 拒绝访问 WorkBuddy 窗口。请完全退出 WorkBuddy，'
+                                                   '从开始菜单用普通权限打开，保持与 WeBridge 权限一致。')
                     time.sleep(0.12)
                     root = self.uia.ControlFromHandle(self.hwnd)
                     docs = app_docs(root)
@@ -455,6 +542,8 @@ class WindowsApp:
         while True:
             try:
                 return self.document()
+            except WorkBuddyAccessError:
+                raise
             except AcpError:
                 if time.monotonic() >= deadline:
                     raise
@@ -650,7 +739,7 @@ class WindowsApp:
         if effort:
             if key == 'workbuddy':
                 target = target_model or self.model_trigger(key, task).Name.removeprefix('Select model: ')
-                self.set_workbuddy_effort(target, effort)
+                self.workbuddy_effort_options(target, select=effort)
                 return
             _, menu = self.open_model_menu(key, task)
             current, levels = self.reasoning_rows(menu)
@@ -1284,12 +1373,112 @@ class WindowsApp:
         return ''
 
 
+class WorkBuddyAccessError(AcpError):
+    pass
+
+
 class WorkBuddyWindow(WindowsApp):
     # 超过约 3 千字的单次粘贴会被折叠成摘要块，按片粘。
     paste_limit = 2500
 
     def is_app_document(self, control):
         return super().is_app_document(control) or (control.Name or '').startswith(self.label + ' ')
+
+    def session_is_current(self, doc, record):
+        token = record['token']
+        text = self.document_text(doc)
+        if result_text([text], token) or self.request_sent(doc, [text], token):
+            return True
+        return super().session_is_current(doc, record)
+
+    def recent_tasks(self, doc):
+        headings = self.find(doc, lambda c: c.ControlTypeName == 'TextControl' and c.Name == '最近')
+        if len(headings) != 1:
+            return None
+        group = headings[0].GetParentControl()
+        section = group.GetParentControl() if group else None
+        if section is None or section.ControlTypeName != 'GroupControl':
+            return None
+        if self.find(section, lambda c: c.ControlTypeName == 'EditControl', include_offscreen=True):
+            return None
+        return section
+
+    def task_rows(self, doc, title, *, expand=False):
+        # In 5.13 a recent task is a button named "<title> <relative time>".
+        # Match the title child exactly, never an arbitrary substring or a chat bubble.
+        section = self.recent_tasks(doc)
+        kinds = ('TabItemControl', 'ListItemControl', 'ButtonControl') if section else ('TabItemControl', 'ListItemControl')
+        candidates = self.find(section or doc, lambda c: c.ControlTypeName in kinds
+                               and c.IsEnabled and (c.Name or '').startswith(title),
+                               include_offscreen=True)
+        rows = []
+        for item in candidates:
+            if item.ControlTypeName == 'ButtonControl':
+                labels = self.find(item, lambda c: c.ControlTypeName == 'TextControl' and c.Name == title,
+                                   depth=3, include_offscreen=True)
+                if len(labels) == 1 and item.Name != '新建任务':
+                    rows.append(item)
+            elif item.Name == title:
+                rows.append(item)
+        if not rows and expand and section:
+            more = self.find(section, lambda c: c.ControlTypeName == 'ButtonControl' and c.IsEnabled
+                             and re.fullmatch(r'查看更多\s*[(（]\d+[)）]', c.Name or ''))
+            if len(more) == 1:
+                self.invoke(more[0])
+                for _ in range(3):
+                    time.sleep(0.2)
+                    rows = self.task_rows(self.document(), title)
+                    if rows:
+                        break
+        return rows
+
+    def restore_session(self, record, owns_draft):
+        if not record:
+            return None
+        if record.get('target'):
+            restored = super().restore_session(record, owns_draft)
+            if restored:
+                return restored
+        native = workbuddy_turn(record['token'], record.get('workbuddyId', ''))
+        if not native:
+            return super().restore_session(record, owns_draft) if not record.get('target') else None
+        record = dict(record, workbuddyId=native['id'])
+        doc = self.document()
+        if not self.session_is_current(doc, record):
+            # A title locates a candidate. Only the matching previous turn authorizes a paste.
+            title = native['title']
+            if not title:
+                return None
+            rows = self.task_rows(doc, title, expand=True)
+            if len(rows) != 1:
+                return None
+            row = rows[0]
+            editor, _ = self.composer(doc)
+            self.check_empty_draft(editor, owns_draft)
+            if row.IsOffscreen:
+                scroll = row.GetPattern(self.uia.PatternId.ScrollItemPattern)
+                if not scroll:
+                    return None
+                scroll.ScrollIntoView()
+            selection = row.GetPattern(self.uia.PatternId.SelectionItemPattern)
+            if selection:
+                selection.Select()
+            else:
+                self.invoke(row)
+            self._document_cache = self._composer_cache = None
+            for _ in range(15):
+                time.sleep(0.2)
+                try:
+                    doc = self.document()
+                    if self.session_is_current(doc, record):
+                        break
+                except (AcpError, COMError):
+                    continue
+            else:
+                return None
+        editor, _ = self.composer(doc)
+        self.check_empty_draft(editor, owns_draft)
+        return dict(record, target=self.session_target(doc))
 
     def editor_text(self, editor):
         text = super().editor_text(editor).lstrip('\ufeff').strip()
@@ -1333,222 +1522,93 @@ class WorkBuddyWindow(WindowsApp):
         self._composer_cache = (matches[0][0], matches[0][1], doc_id)
         return matches[0]
 
-    # --- WorkBuddy 5.13 模型悬停子面板里的「思考强度」 ---
+    def _effort_labels(self):
+        # Only track text in the two hover panels, not every control on the page.
+        names = {'思考强度', *WORKBUDDY_EFFORTS}
+        labels = self.find(self.document(), lambda c: c.ControlTypeName == 'TextControl'
+                           and c.Name in names and not c.IsOffscreen, include_offscreen=True)
+        return {tuple(c.GetRuntimeId()): c for c in labels}
 
-    def _visible_snapshot(self):
-        out = {}
-        for control in self.controls(self.document(), depth=40, limit=2400, include_offscreen=True):
-            try:
-                if control.IsOffscreen:
-                    continue
-                rect = control.BoundingRectangle
-                if rect.right > rect.left and rect.bottom > rect.top:
-                    out[tuple(control.GetRuntimeId())] = control
-            except (COMError, OSError):
-                continue
-        return out
+    def _menu_point(self, item):
+        rect = item.BoundingRectangle
+        point = (rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2
+        if (item.IsOffscreen or rect.right <= rect.left or rect.bottom <= rect.top
+                or self.windows.GetForegroundWindow() != self.hwnd
+                or self.windows.GetAncestor(self.windows.WindowFromPoint(point), 2) != self.hwnd):
+            raise AcpError('WorkBuddy 模型菜单被遮挡或已经关闭，未更改设置。')
+        return point
 
-    def _hover_control(self, control):
+    def _hover_labels(self, item, names):
         import win32api
-        rect = control.BoundingRectangle
-        x = (rect.left + rect.right) // 2
-        y = (rect.top + rect.bottom) // 2
-        win32api.SetCursorPos((x - 12, y))
-        time.sleep(0.04)
+        before = self._effort_labels()
+        x, y = self._menu_point(item)
         win32api.SetCursorPos((x - 4, y))
-        time.sleep(0.04)
+        time.sleep(0.06)
         win32api.SetCursorPos((x, y))
-
-    def _new_visible(self, before, predicate, timeout=1.8):
-        deadline = time.monotonic() + timeout
-        after = before
-        hits = []
+        deadline = time.monotonic() + 2.5
         while time.monotonic() < deadline:
-            after = self._visible_snapshot()
-            hits = [control for control_id, control in after.items()
-                    if control_id not in before and predicate(control)]
-            if hits:
-                return hits, after
             time.sleep(0.12)
-        return hits, after
+            labels = self._effort_labels()
+            if any(key not in before and c.Name in names for key, c in labels.items()):
+                time.sleep(0.22)  # Wait for the Radix panel animation before measuring it.
+                return [c for key, c in self._effort_labels().items() if key not in before]
+        return []
 
-    def _menu_control(self, label):
-        menus = self.find(self.document(), lambda item: item.ControlTypeName == 'MenuControl'
-                          and item.Name == label, include_offscreen=True)
-        return menus[0] if len(menus) == 1 else None
-
-    def _visible_model_item(self, label, model, timeout=2.5):
-        deadline = time.monotonic() + timeout
-        scrolled = False
-        while time.monotonic() < deadline:
-            menu = self._menu_control(label)
-            if menu is not None:
-                try:
-                    item = self.model_rows(menu, 'workbuddy', True).get(model)
-                except (COMError, OSError):
-                    item = None
-                if item is not None:
-                    try:
-                        rect = item.BoundingRectangle
-                        if not item.IsOffscreen and rect.right > rect.left and rect.bottom > rect.top:
-                            return item
-                        if not scrolled:
-                            scroll = item.GetPattern(self.uia.PatternId.ScrollItemPattern)
-                            if scroll is not None:
-                                scroll.ScrollIntoView()
-                                scrolled = True
-                                time.sleep(0.25)
-                                continue
-                    except (COMError, OSError):
-                        pass
-            time.sleep(0.1)
-        return None
-
-    def _hover_effort_row(self, model):
-        """假定菜单已展开；悬停 model 行并返回 (思考强度行, 悬停后的可见快照)。"""
-        import win32api
-        label = self.model_trigger('workbuddy', True).Name
-        item = self._visible_model_item(label, model)
+    def _effort_panel(self, menu, model):
+        item = self.model_rows(menu, 'workbuddy', True).get(model)
         if item is None:
-            raise AcpError(f'WorkBuddy未找到模型「{model}」。')
-        before = self._visible_snapshot()
-        rows, after = [], before
-        for attempt in range(2):
-            if attempt:
-                try:
-                    rect = item.BoundingRectangle
-                    win32api.SetCursorPos((max(0, rect.left - 24), (rect.top + rect.bottom) // 2))
-                    time.sleep(0.1)
-                except (COMError, OSError):
-                    pass
-            self._hover_control(item)
-            rows, after = self._new_visible(before, lambda c: c.ControlTypeName == 'TextControl' and c.Name == '思考强度',
-                                            timeout=2.2)
-            if rows:
-                break
-        if not rows:
-            raise AcpError(f'WorkBuddy的模型「{model}」未提供推理强度设置。')
-        # 子面板有展开动画，等布局稳定后重新取控件坐标。
-        time.sleep(0.35)
-        fresh = self._visible_snapshot()
-        row = next((control for control_id, control in fresh.items()
-                    if control_id not in before and control.ControlTypeName == 'TextControl'
-                    and control.Name == '思考强度'), rows[0])
-        return row, fresh
+            raise AcpError(f'WorkBuddy 未找到模型「{model}」。')
+        if item.IsOffscreen:
+            scroll = item.GetPattern(self.uia.PatternId.ScrollItemPattern)
+            if scroll:
+                scroll.ScrollIntoView()
+                time.sleep(0.25)
+        labels = self._hover_labels(item, {'思考强度'})
+        rows = [c for c in labels if c.Name == '思考强度']
+        if len(rows) != 1:
+            raise AcpError(f'WorkBuddy 没有显示「{model}」的思考强度。')
+        row = rows[0]
+        bounds = row.BoundingRectangle
+        current = []
+        for label in labels:
+            rect = label.BoundingRectangle
+            if (label.Name in WORKBUDDY_EFFORTS and rect.left >= bounds.left
+                    and abs(rect.top + rect.bottom - bounds.top - bounds.bottom) <= 24):
+                current.append(label.Name)
+        return row, current[0] if len(current) == 1 else ''
 
-    def _effort_value(self, snapshot, row):
-        try:
-            bounds = row.BoundingRectangle
-        except (COMError, OSError):
-            return ''
-        middle = (bounds.top + bounds.bottom) // 2
-        for control in snapshot.values():
-            try:
-                if control.ControlTypeName == 'TextControl' and control.Name in WORKBUDDY_EFFORTS:
-                    rect = control.BoundingRectangle
-                    center = (rect.top + rect.bottom) // 2
-                    if abs(center - middle) <= 12 and rect.left >= bounds.left:
-                        return control.Name
-            except (COMError, OSError):
-                continue
-        return ''
-
-    def _effort_options(self, row, before):
+    def workbuddy_effort_options(self, model, menu=None, *, select=''):
+        """Read the actual model choices. Only change the level when explicitly configured."""
         import win32api
-        hits = []
-        for _ in range(3):
-            self._hover_control(row)
-            hits, _ = self._new_visible(before, lambda c: c.ControlTypeName == 'TextControl' and c.Name in WORKBUDDY_EFFORTS,
-                                        timeout=2.2)
-            if hits:
-                break
-            try:
-                rect = row.BoundingRectangle
-                win32api.SetCursorPos((rect.left + 3, (rect.top + rect.bottom) // 2))
-                time.sleep(0.08)
-            except (COMError, OSError, NameError):
-                pass
-        if not hits:
-            return []
-        time.sleep(0.2)
-        after = self._visible_snapshot()
-        options = {}
-        for control_id, control in after.items():
-            if control_id in before:
-                continue
-            try:
-                if control.ControlTypeName == 'TextControl' and control.Name in WORKBUDDY_EFFORTS:
-                    options[control.Name] = control
-            except (COMError, OSError):
-                continue
-        return [options[name] for name in WORKBUDDY_EFFORTS if name in options]
-
-    def workbuddy_effort_options(self, model):
-        """读取模型当前思考强度与可选档位（自行开关菜单）。"""
-        import win32api
-        old = win32api.GetCursorPos()
+        cursor = win32api.GetCursorPos()
+        owned = menu is None
         try:
-            self.open_model_menu('workbuddy', True)
-            row, after = self._hover_effort_row(model)
-            current = self._effort_value(after, row)
-            before = self._visible_snapshot()
-            options = self._effort_options(row, before)
-            return current, [item.Name for item in options]
-        finally:
-            try:
-                self.close_options('workbuddy', True)
-            except (COMError, OSError):
-                pass
-            try:
-                win32api.SetCursorPos(old)
-            except Exception:
-                pass
-
-    def set_workbuddy_effort(self, model, effort):
-        import win32api
-        from bridge.window_activation import activate
-        old = win32api.GetCursorPos()
-        activate(self.hwnd)
-        time.sleep(0.25)
-        try:
-            self.open_model_menu('workbuddy', True)
-            row, after = self._hover_effort_row(model)
-            current = self._effort_value(after, row)
-            if current == effort:
-                return
-            before = self._visible_snapshot()
-            options = self._effort_options(row, before)
-            if not options:
-                raise AcpError(f'WorkBuddy的模型「{model}」未提供可选推理强度。')
-            choice = next((item for item in options if item.Name == effort), None)
-            if choice is None:
-                available = '、'.join(item.Name for item in options)
-                raise AcpError(f'WorkBuddy的模型「{model}」不支持推理强度「{effort}」，可选：{available}。')
-            rect = choice.BoundingRectangle
-            x, y = (rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2
-            win32api.SetCursorPos((x - 3, y))
-            time.sleep(0.05)
-            win32api.SetCursorPos((x, y))
-            time.sleep(0.05)
-            self.uia.Click(x, y, waitTime=0.15)
-            time.sleep(0.45)
-            # 重新打开菜单核对一次，避免把点击失败当成已设置。
+            if owned:
+                _, menu = self.open_model_menu('workbuddy', True)
+            row, current = self._effort_panel(menu, model)
+            if select and select == current:
+                return current, []
+            labels = self._hover_labels(row, WORKBUDDY_EFFORTS)
+            options = {c.Name: c for c in labels if c.Name in WORKBUDDY_EFFORTS}
+            levels = [name for name in WORKBUDDY_EFFORTS if name in options]
+            if not select:
+                return current, levels
+            if select not in options or sum(c.Name == select for c in labels) != 1:
+                raise AcpError(f'WorkBuddy 无法核对「{model}」的思考强度「{select}」，未提交。')
+            self.uia.Click(*self._menu_point(options[select]), waitTime=0.15)
+            time.sleep(0.3)
             self.close_options('workbuddy', True)
-            time.sleep(0.2)
-            self.open_model_menu('workbuddy', True)
-            row2, after2 = self._hover_effort_row(model)
-            verified = self._effort_value(after2, row2)
-            if verified != effort:
-                raise AcpError(f'WorkBuddy未确认推理强度「{effort}」。')
+            _, menu = self.open_model_menu('workbuddy', True)
+            _, verified = self._effort_panel(menu, model)
+            if verified != select:
+                raise AcpError(f'WorkBuddy 未确认思考强度「{select}」。')
+            return verified, levels
         finally:
             try:
-                self.close_options('workbuddy', True)
-            except (COMError, OSError):
-                pass
-            try:
-                win32api.SetCursorPos(old)
-            except Exception:
-                pass
+                if owned:
+                    self.close_options('workbuddy', True)
+            finally:
+                win32api.SetCursorPos(cursor)
 
     def open_new(self, doc, task, owns_draft=lambda _: False):
         try:
@@ -1602,7 +1662,20 @@ class WorkBuddyWindow(WindowsApp):
     def _compact_text(text):
         return ''.join((text or '').replace('\ufeff', '').replace('\u200b', '').split())
 
-    def _paste_chunk(self, editor, value, timeout=2.0):
+    def _restore_clipboard(self, previous, sequence):
+        # Only retry while our paste still owns the clipboard. A new copy wins.
+        for attempt in range(4):
+            if self.clipboard.GetClipboardSequenceNumber() != sequence:
+                return
+            try:
+                self.ole.OleSetClipboard(previous)
+                return
+            except self.clipboard_errors:
+                if attempt < 3:
+                    time.sleep(0.06)
+        self.clipboard_restore_failed = True
+
+    def _paste_chunk(self, editor, value, expected, timeout=2.0):
         """粘贴一片并等到它真正出现在输入框后再恢复剪贴板。"""
         clip = self.clipboard
         self.focus(editor)
@@ -1626,68 +1699,50 @@ class WorkBuddyWindow(WindowsApp):
             finally:
                 clip.CloseClipboard()
             sequence = clip.GetClipboardSequenceNumber()
-            before = self._compact_text(self.editor_text(editor))
-            chunk = self._compact_text(value)
-            landed = False
             try:
-                for attempt in range(3):
+                if not self.focused(editor) or clip.GetClipboardSequenceNumber() != sequence:
+                    raise AcpError('WorkBuddy 粘贴前焦点或剪贴板已变化，未提交。')
+                self.uia.SendKeys('{Ctrl}v', waitTime=0.15)
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    time.sleep(0.08)
                     try:
-                        focused = self.focused(editor)
+                        if self._compact_text(self.editor_text(editor)) in expected:
+                            return True
                     except (COMError, OSError):
-                        focused = False
-                    if not focused:
-                        self.focus(editor)
-                    if clip.GetClipboardSequenceNumber() != sequence:
-                        break
-                    self.uia.SendKeys('{Ctrl}v', waitTime=0.15)
-                    deadline = time.monotonic() + timeout
-                    while time.monotonic() < deadline:
-                        time.sleep(0.08)
-                        current = self._compact_text(self.editor_text(editor))
-                        if (current == before + chunk
-                                or (current.startswith(before) and current.endswith(chunk)
-                                    and len(current) >= len(before) + len(chunk))):
-                            landed = True
-                            break
-                    if landed:
-                        break
-                    time.sleep(0.15)
+                        break  # Re-read the current editor before any retry.
+                return False
             finally:
-                if clip.GetClipboardSequenceNumber() == sequence:
-                    try:
-                        self.ole.OleSetClipboard(previous)
-                    except self.clipboard_errors:
-                        self.clipboard_restore_failed = True
-            return landed
+                self._restore_clipboard(previous, sequence)
         except self.clipboard_errors as error:
             raise AcpError('Windows 剪贴板未能完成输入，这次没有提交客户端任务。') from error
         finally:
             ctypes.windll.ole32.OleUninitialize()
 
     def paste_text(self, editor, text):
-        """分片粘贴并逐片核验；5.13 的粘贴是异步的，不能按固定时间恢复剪贴板。"""
-        limit = int(getattr(self, 'paste_limit', 0) or 0)
-        chunks = ([text] if not limit or len(text) <= limit
-                  else [text[index:index + limit] for index in range(0, len(text), limit)])
-        for chunk in chunks:
-            landed = False
-            for _ in range(3):
-                if self._paste_chunk(editor, chunk):
-                    landed = True
-                    break
-                # 5.13 粘贴后可能重建编辑器节点，换新控件再试。
+        # A delayed paste can land in a remounted editor. Never append another copy
+        # until the new editor has been checked against the entire accepted prefix.
+        before = ''
+        for index in range(0, len(text), self.paste_limit):
+            chunk = text[index:index + self.paste_limit]
+            expected = {before + self._compact_text(chunk)}
+            if index == 0:
+                header, _, body = chunk.partition('\n')
+                if body.strip() and re.fullmatch(r'WEBRID?GE-REQUEST-[a-f0-9]{12}', header):
+                    expected.add(self._compact_text(body))  # 5.11 may move the header into the title.
+            for attempt in range(2):
+                actual = self._compact_text(self.editor_text(editor))
+                if actual != before:
+                    raise AcpError('WorkBuddy 草稿内容已变化，停止粘贴，本轮未提交。')
+                landed = self._paste_chunk(editor, chunk, expected)
                 self._composer_cache = None
-                try:
-                    editor, _ = self.composer(self.document())
-                except AcpError:
-                    pass
-            if not landed:
-                raise AcpError('WorkBuddy 输入框未能接收粘贴内容，这次没有提交。')
-            self._composer_cache = None
-            try:
                 editor, _ = self.composer(self.document())
-            except AcpError:
-                pass
+                current = self._compact_text(self.editor_text(editor))
+                if current in expected:
+                    break
+                if landed or current != before or attempt:
+                    raise AcpError('WorkBuddy 未能核验粘贴结果，本轮未提交。')
+            before = current
 
     def stage(self, prompt, token, attachments, active, can_submit, remember_draft, verify_destination=lambda: None):
         editor, scope = self.composer(self.document())
@@ -1778,16 +1833,11 @@ class DesktopApp:
                                            else max((name for name in models if label.startswith(name + ' ')),
                                                     key=len, default=''))
                 if not selected or selected == options['currentModel']:
-                    if self.key == 'workbuddy' and isinstance(panel, WorkBuddyWindow) and options['currentModel']:
-                        panel.close_options(self.key, True)
-                        time.sleep(0.25)
+                    if self.key == 'workbuddy' and options['currentModel']:
                         try:
-                            current, levels = panel.workbuddy_effort_options(options['currentModel'])
+                            current, levels = panel.workbuddy_effort_options(options['currentModel'], menu)
                         except (AcpError, COMError, OSError):
                             current, levels = '', []
-                        if not levels:
-                            # 客户端忙时悬停子面板可能读不到；仍给出标准档位，避免页面完全选不了。
-                            levels = list(WORKBUDDY_EFFORTS)
                     else:
                         current, levels = panel.reasoning_rows(menu)
                     options['currentReasoning'] = current
@@ -1958,10 +2008,12 @@ class DesktopApp:
                 if wants_file:
                     request += f'\n若直接交付文件或图片，可省略回复标记。下行是请求结束标记，不要复述。\nWEBRIDGE-INPUT-END-{token}'
                 existing = set(Path(output).glob('*')) if workbuddy and wants_file else set()
-                submitted_at = time.time_ns() if wants_file else 0
+                submitted_at = time.time_ns() if wants_file or workbuddy else 0
                 panel.stage(request, token, () if workbuddy else attachments, active, can_submit, self.remember_draft,
                             verify_destination=verify_destination)
             record = {'token': token, 'task': task, 'target': restored.get('target') if restored else initial_target}
+            if workbuddy and restored and restored.get('workbuddyId'):
+                record['workbuddyId'] = restored['workbuddyId']
             remember(stamp, json.dumps(record, ensure_ascii=False))
             if panel.clipboard_restore_failed:
                 self.on_event('log', stage='engine', status='clipboard_restore_failed',
@@ -1969,10 +2021,23 @@ class DesktopApp:
             deadline = time.monotonic() + (300 if workbuddy else WAIT_SECONDS)
             next_deep = 0.0
             next_card = 0.0
+            next_history = 0.0
             marked_at = None
             action = None
             while active() and time.monotonic() < deadline:
                 time.sleep(0.2)
+                if workbuddy and time.monotonic() >= next_history:
+                    next_history = time.monotonic() + 0.7
+                    native = workbuddy_turn(token, record.get('workbuddyId', ''), since=submitted_at / 1e9)
+                    if native:
+                        if not record.get('workbuddyId'):
+                            record['workbuddyId'] = native['id']
+                            remember(stamp, json.dumps(record, ensure_ascii=False))
+                        if native['answer'] and not wants_file:
+                            if not active():
+                                raise TurnInterrupted()
+                            self.clear_submitted_draft(token)
+                            return native['answer']
                 if wants_file and workbuddy:
                     # The output directory is private to this turn. Never search the workspace.
                     candidates = [p for p in Path(output).glob('*') if p not in existing and not p.name.startswith(('~', '.'))
@@ -2040,18 +2105,14 @@ class DesktopApp:
                 if answer:
                     if not active():
                         raise TurnInterrupted()
-                    records = self.draft_records()
-                    if any(item.get('token') == token for item in records):
-                        self.write_draft_records([item for item in records if item.get('token') != token])
+                    self.clear_submitted_draft(token)
                     return answer
             if not active():
                 raise TurnInterrupted()
             if wants_file:
                 if isinstance(action, tuple):
                     self.on_event('log', stage='artifact_return', status=action[0], message=f'已识别本轮{self.label}成果。')
-                    records = self.draft_records()
-                    if any(item.get('token') == token for item in records):
-                        self.write_draft_records([item for item in records if item.get('token') != token])
+                    self.clear_submitted_draft(token)
                     return self.deliver_artifact(panel, record, action, prefix, Path(output), submitted_at, attachments, active)
                 raise AcpError(f'未取得{self.label}本轮可核验的附件，未发送。')
             raise AcpError(f'未取得{self.label}本次任务的已完成回复，请查看客户端。')
@@ -2061,6 +2122,11 @@ class DesktopApp:
             raise AcpError(f'{self.label}桌面控件或附件暂不可用。') from error
         finally:
             cleanup.close()
+
+    def clear_submitted_draft(self, token):
+        records = self.draft_records()
+        if any(item.get('token') == token for item in records):
+            self.write_draft_records([item for item in records if item.get('token') != token])
 
     def deliver_artifact(self, panel, record, action, prefix, output, submitted_at, attachments, active):
         import filecmp

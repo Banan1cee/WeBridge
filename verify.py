@@ -1209,6 +1209,7 @@ class SessionBindingVerification(unittest.TestCase):
         panel = WorkBuddyWindow.__new__(WorkBuddyWindow)
         panel.label, panel.uia = 'WorkBuddy', Mock()
         panel.document = Mock(side_effect=['other', 'original'])
+        panel.document_text = Mock(return_value='')
         panel.composer, panel.check_empty_draft = Mock(return_value=(Mock(), None)), Mock()
         entry = Mock(ControlTypeName='TabItemControl', AutomationId='workbuddy-task-tab', IsEnabled=True)
         entry.Name = '原来的任务'
@@ -1221,6 +1222,190 @@ class SessionBindingVerification(unittest.TestCase):
         with patch('desktop_client.time.sleep'):
             self.assertEqual(panel.restore_session(record, lambda _: False), record)
         selection.Select.assert_called_once()
+
+
+class WorkBuddyVerification(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir=ROOT)
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.token = '001122aabbcc'
+        self.sid = '11111111-2222-3333-4444-555555555555'
+        self.folder = self.root / 'C-Users-test-WorkBuddy-2026-12-22-15-01-02'
+        self.folder.mkdir()
+
+    def write(self, prefix='WEBRIDGE', sid=None):
+        sid = sid or self.sid
+        request = f'<user_query>{prefix}-REQUEST-{self.token}\n本轮</user_query>'
+        result = f'{prefix}-RESULT-{self.token}\n回答\n{prefix}-DONE-{self.token}'
+        rows = [
+            dict(type='message', role='user', content=[dict(type='input_text', text='context\n' + request)]),
+            dict(type='ai-title', aiTitle='找回任务'),
+            dict(type='message', role='assistant', content=[dict(type='output_text', text=result)])]
+        path = self.folder / (sid + '.jsonl')
+        path.write_text(''.join(json.dumps(dict(r, sessionId=sid)) + '\n' for r in rows), encoding='utf-8')
+        return path
+
+    def test_workbuddy_reads_only_the_exact_native_turn_and_legacy_prefix(self):
+        from desktop_client import workbuddy_turn
+        for prefix in ('WEBRIDGE', 'WEBRIGE'):
+            path = self.write(prefix)
+            native = workbuddy_turn(self.token, projects=self.root)
+            self.assertEqual(native, dict(id=self.sid, title='找回任务', answer='回答'))
+            self.assertFalse(workbuddy_turn('000000000000', projects=self.root))
+            self.assertFalse(workbuddy_turn(self.token, since=path.stat().st_mtime+10, projects=self.root))
+            self.assertFalse(workbuddy_turn(self.token, '../bad', projects=self.root))
+
+    def test_workbuddy_refuses_ambiguous_or_superseded_history(self):
+        from desktop_client import workbuddy_turn
+        path = self.write()
+        self.write(sid='aaaaaaaa-2222-3333-4444-555555555555')
+        self.assertIsNone(workbuddy_turn(self.token, projects=self.root))
+        self.assertTrue(workbuddy_turn(self.token, self.sid, projects=self.root))
+        with path.open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps(dict(type='message', role='user', sessionId=self.sid, content=[
+                dict(type='input_text', text='<user_query>another task</user_query>')])) + '\n')
+        self.assertIsNone(workbuddy_turn(self.token, self.sid, projects=self.root))
+
+    def test_workbuddy_rejects_quoted_requests_and_non_assistant_output(self):
+        from desktop_client import workbuddy_turn
+        for before, after in (('<user_query>', '<user_query>quote '), (self.sid, 'wrong')):
+            path = self.write()
+            path.write_text(path.read_text(encoding='utf8').replace(before, after), encoding='utf8')
+            self.assertIsNone(workbuddy_turn(self.token, projects=self.root))
+        path = self.write()
+        path.write_text(path.read_text(encoding='utf8').replace('assistant', 'tool'), encoding='utf8')
+        self.assertFalse(workbuddy_turn(self.token, projects=self.root)['answer'])
+
+    def test_workbuddy_keeps_the_title_when_the_session_outgrows_the_tail(self):
+        from desktop_client import workbuddy_turn
+        path = self.write()
+        data = path.read_bytes()
+        path.write_bytes(data + b' ' * 1100000 + b'\n' + data.splitlines()[0] + b'\n' + data.splitlines()[2])
+        native = workbuddy_turn(self.token, self.sid, projects=self.root)
+        self.assertEqual(native, dict(id=self.sid, title='找回任务', answer='回答'))
+
+    def test_workbuddy_selects_a_recent_button_but_only_accepts_verified_history(self):
+        from unittest.mock import Mock
+        from desktop_client import WorkBuddyWindow
+        record = {'token': self.token, 'target': None, 'task': True}
+        for valid, duplicate in ((True, False), (False, False), (True, True)):
+            with self.subTest(valid=valid, duplicate=duplicate):
+                panel = object.__new__(WorkBuddyWindow)
+                panel.label, panel.uia = 'WorkBuddy', Mock()
+                panel.document = Mock(return_value='doc')
+                panel.composer = Mock(return_value=('editor', None))
+                panel.check_empty_draft = Mock()
+                panel.session_target = Mock(return_value=None)
+                button = Mock(ControlTypeName='ButtonControl', Name='找回任务 1 分钟前',
+                              IsEnabled=True, IsOffscreen=False)
+                button.GetPattern.return_value = None
+                panel.recent_tasks = Mock(return_value='recent')
+                def controls(root, *args, **kwargs):
+                    if root == 'recent':
+                        return [button, button] if duplicate else [button]
+                    if root == button:
+                        return [Mock(ControlTypeName='TextControl', Name='找回任务')]
+                    return []
+                panel.controls = controls
+                panel.invoke = Mock()
+                reply = f'WEBRIDGE-RESULT-{self.token}\n回答\nWEBRIDGE-DONE-{self.token}'
+                panel.document_text = lambda doc: reply if valid and panel.invoke.called else ''
+                with patch('desktop_client.time.sleep'), \
+                     patch('desktop_client.workbuddy_turn', return_value=dict(id=self.sid, title='找回任务')):
+                    restored = panel.restore_session(record, lambda _: False)
+                self.assertEqual(bool(restored), valid and not duplicate)
+                self.assertEqual(panel.invoke.call_count, int(not duplicate))
+                if restored:
+                    self.assertEqual(restored['workbuddyId'], self.sid)
+
+    def test_workbuddy_native_reply_binds_id_when_page_disappears(self):
+        from unittest.mock import Mock
+        from desktop_client import DesktopApp
+        client = DesktopApp(self.root, threading.Event(), Mock(), None, key='workbuddy')
+        panel = Mock(clipboard_restore_failed=False)
+        panel.document.side_effect = ['blank', AssertionError('should not need the window after reply')]
+        remember = Mock()
+        history = Mock(return_value={'id': self.sid, 'title': '任务', 'answer': '本轮回复'})
+        with (patch('desktop_client.WorkBuddyWindow', return_value=panel),
+              patch('desktop_client.installed_app', return_value=self.root/'WorkBuddy.exe'),
+              patch('desktop_client._wrg_acquire_gui', return_value=1),
+              patch('desktop_client._wrg_release_gui'), patch('desktop_client.workbuddy_turn', history),
+              patch('desktop_client.time.sleep')):
+            result = client.execute({}, '', lambda _: None, remember, '测试', lambda **_: '')
+        self.assertEqual(result, '本轮回复')
+        saved = json.loads(remember.call_args.args[1])
+        self.assertEqual(saved['workbuddyId'], self.sid)
+        self.assertEqual(history.call_args.args[0], saved['token'])
+        panel.stage.assert_called_once()
+
+    def test_workbuddy_retry_does_not_overwrite_a_new_copy(self):
+        from unittest.mock import Mock
+        from desktop_client import WorkBuddyWindow
+        for changed in (True, False):
+            panel = object.__new__(WorkBuddyWindow)
+            panel.clipboard, panel.ole = Mock(), Mock()
+            panel.clipboard_restore_failed, panel.clipboard_errors = False, (OSError,)
+            panel.clipboard.GetClipboardSequenceNumber.side_effect = [5, 6 if changed else 5]
+            panel.ole.OleSetClipboard.side_effect = [OSError(), None]
+            with patch('desktop_client.time.sleep'):
+                panel._restore_clipboard('old', 5)
+            self.assertFalse(panel.clipboard_restore_failed)
+            self.assertEqual(panel.ole.OleSetClipboard.call_count, 1 if changed else 2)
+
+    def test_workbuddy_paste_checks_rebuilt_editor_and_retries_only_an_empty_chunk(self):
+        from unittest.mock import Mock
+        from desktop_client import WorkBuddyWindow
+        from acp_client import AcpError
+        for mode, calls in [('delayed', 1), ('lost', 2), ('changed', 1), ('duplicate', 1), ('title', 1)]:
+            with self.subTest(mode=mode):
+                panel = object.__new__(WorkBuddyWindow)
+                text = 'WEBRIDGE-REQUEST-001122aabbcc\n测试'
+                field = ['']
+                panel.composer = Mock(return_value=('fresh', None))
+                panel.document = Mock()
+                panel.editor_text = lambda editor: field[0]
+                def paste(editor, value, expected):
+                    if mode == 'lost' and editor != 'fresh':
+                        return False
+                    field[0] = {'changed': '手动编辑', 'duplicate': text * 2, 'title': '测试'}.get(mode, text)
+                    return mode != 'delayed'
+                panel._paste_chunk = Mock(side_effect=paste)
+                if mode in ('changed', 'duplicate'):
+                    with self.assertRaises(AcpError):
+                        panel.paste_text('original', text)
+                else:
+                    panel.paste_text('original', text)
+                self.assertEqual(panel._paste_chunk.call_count, calls)
+
+    def test_workbuddy_long_request_preserves_every_chunk(self):
+        from unittest.mock import Mock
+        from desktop_client import WorkBuddyWindow
+        panel = object.__new__(WorkBuddyWindow)
+        field = []
+        panel.document = Mock()
+        panel.composer = Mock(return_value=('editor', None))
+        panel.editor_text = lambda editor: ''.join(field)
+        panel._paste_chunk = lambda editor, value, expected: field.append(value) or True
+        text = 'WEBRIDGE-REQUEST-001122aabbcc\n' + '上下文\n'*1700
+        panel.paste_text('editor', text)
+        self.assertEqual(len(field), 3)
+        self.assertEqual(''.join(field), text)
+
+    def test_workbuddy_permission_error_stops_waiting_and_only_advises_owner(self):
+        from unittest.mock import Mock
+        from desktop_client import WorkBuddyWindow, WorkBuddyAccessError
+        from conversation import engine_failure_text
+        error = WorkBuddyAccessError('access denied')
+        panel = object.__new__(WorkBuddyWindow)
+        panel.label = 'WorkBuddy'
+        panel.hwnd = 0
+        panel.document = Mock(side_effect=error)
+        with patch('desktop_client.time.sleep'), self.assertRaises(WorkBuddyAccessError):
+            panel.await_document()
+        panel.document.assert_called_once()
+        self.assertIn('托盘', engine_failure_text(error))
+        self.assertNotIn('托盘', engine_failure_text(error, False))
 
 
 class ChatImageVerification(unittest.TestCase):

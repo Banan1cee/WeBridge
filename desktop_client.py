@@ -1671,6 +1671,9 @@ class DesktopApp:
                             current, levels = panel.workbuddy_effort_options(options['currentModel'])
                         except (AcpError, COMError, OSError):
                             current, levels = '', []
+                        if not levels:
+                            # 客户端忙时悬停子面板可能读不到；仍给出标准档位，避免页面完全选不了。
+                            levels = list(WORKBUDDY_EFFORTS)
                     else:
                         current, levels = panel.reasoning_rows(menu)
                     options['currentReasoning'] = current

@@ -125,134 +125,14 @@ internal sealed partial class WorkspaceWindow
         return screen;
     }
 
-    private sealed class Lesson
-    {
-        internal readonly string Page, Title, Check;
-        internal readonly string[] Steps;
-        internal Lesson(string page, string title, string check, params string[] steps)
-        {
-            Page = page;
-            Title = title;
-            Check = check;
-            Steps = steps;
-        }
-    }
-
-    private static readonly Lesson[] Lessons = {
-        new Lesson("home", "开始前，准备好两个客户端", "你能在微信看到聊天列表，也能在选定的 AI 客户端手动得到回复。此时无需接入任何人。",
-            "先确认用途。只想体验 AI 时，完成前四节，在「本机试聊」测试即可。要让微信自动回复，再继续设置账号、测试发送和接入聊天。",
-            "打开 Windows 版微信，登录负责发消息的账号。进入主窗口，确认能打开「文件传输助手」。如果你同时登录了几个微信，先记下目标账号的昵称和微信号。",
-            "选一个已安装的引擎。DeepSeek Harness（DSH）或 Codex 适合工作区任务，豆包可用于日常对话。WorkBuddy 目前只支持本机试聊和主人私聊。无需同时安装四个。",
-            "打开对应客户端，完成登录和首次授权。手动问一句「请回复收到」，确认账号、网络和额度可用。关掉弹出的升级窗口，保存自己的草稿。",
-            "保持桌面可用，尽量用同一 Windows 用户的普通权限运行这些程序。先退出其他控制微信的桥接工具，避免争抢鼠标、键盘和剪贴板。",
-            "本窗口可拖到屏幕一侧。用上方目录跳节，或点底部按钮打开对应页面。关掉教程后，再点主界面顶部「使用教程」即可回到刚才那一节。"),
-
-        new Lesson("engine", "选择引擎，确认能被识别", "「引擎」显示你要使用的客户端。只需跟着对应的那一项操作，然后继续下一节。",
-            "点左侧「模型与推理」，在「当前引擎」下展开「引擎」。这里控制所有已接入聊天的后续消息，切换不会把某个聊天的额外权限带给其他聊天。",
-            "DeepSeek Harness 用户选「DeepSeek Harness」。使用 DSH Desktop 时先启动并登录，再点「重新检测本机引擎」。找不到时，展开「高级设置」，点「选择引擎程序」，选安装目录里的 DSH Desktop.exe。",
-            "Codex 用户先在客户端完成登录，选「Codex」后重新检测。若仍未发现，在「高级设置」里选择实际的 Codex 程序，别选下载的安装包或快捷方式。",
-            "豆包用户选豆包 Windows 客户端。展开左侧会话栏，确保能看到新对话入口，输入框空白。普通对话模式与工作任务模型在下一节分别设置。",
-            "WorkBuddy 用户选 WorkBuddy 客户端，展开主窗口，确认最近任务列表和新建任务输入框可以使用。已有输入请先自行保存。要接群聊或普通私聊，请改选支持该场景的引擎。",
-            "豆包和 WorkBuddy 通过桌面客户端工作，不显示上面两个引擎的程序路径设置。若显示未检测到，先打开相应客户端，再点「重新检测本机引擎」。"),
-
-        new Lesson("engine", "设置模型、推理和文件权限", "点击「保存」后，页面显示「已保存，下次对话时使用」。先试聊，再修改高级选项。",
-            "在「模型与推理」点「刷新模型与推理」。等待列表刷新，期间不要在桌面引擎中切换任务。首次使用可让模型跟随客户端默认值。",
-            "选择「模型」和「推理程度」。想先验证速度可选较低的档位。Codex 没有指定时默认使用低档。可选项取决于客户端和账号。",
-            "使用豆包时，「豆包普通对话模式」先选「跟随豆包客户端」。下面的「豆包工作任务模型」和「豆包工作推理强度」用于工作任务，改动它们不会替你更换普通对话模式。",
-            "在「工作区」或「附件与成果工作区」保留专用目录，或点「选择目录」新建一个空文件夹。别选整个磁盘、桌面、微信数据目录或包含密钥的项目。",
-            "DSH 和 Codex 的「主人工作区权限」建议先选「只读查阅」。确实需要生成或修改工作区文件时，再切换为「允许在工作区编辑」。桌面引擎还受各自客户端权限控制。",
-            "点「保存」。离开页面前先看保存提示。仅刷新或选中一项并不代表已保存。"),
-
-        new Lesson("home", "用本机试聊验证模型", "两条回复都出现在工作台，第二条能接上第一条。这里不会向微信发送消息，但可能使用模型额度。",
-            "点左侧「工作台」，找到「本机试聊」。如果窗口较小，向下滚动到输入框。这个测试无需先启动微信桥接。",
-            "输入「记住代号蓝鲸，只回复收到」，点「发送」。等到模型回答后再继续。豆包或 WorkBuddy 可能切到前台，请暂时不要打字。",
-            "接着发送「刚才的代号是什么」。回答中应出现「蓝鲸」。这是本机试聊的上下文，不会复制到你的群聊或私聊。",
-            "若没有回复，先在原客户端手动测试。再回「模型与推理」核对保存的引擎、模型、工作区，最后到「诊断」点「重新自检」。此时先不用排查微信。",
-            "若只想在电脑上使用，可以停在本节。准备接微信时先读下一节，尤其注意选账号可能启动桥接。"),
-
-        new Lesson("wechat", "选择微信账号，核验窗口", "「当前选择」与目标账号一致，桥接运行中，登录账号下显示「已核验账号窗口 · UIA 可用」。",
-            "注意，首次点选账号会尝试启动桥接，切换账号会尝试重启桥接。旧用户先检查原来接入的会话，必要时暂停。只在愿意让程序接收消息时继续。",
-            "打开「微信桥接」，在「登录账号」点「刷新账号」。有账号按钮只表示电脑上有对应数据，不能证明它当前已登录。对照昵称和账号标识，别凭列表顺序选择。",
-            "点对应账号，核对「当前选择」。如果已经选中且显示「已停止」，点「启动桥接」。若已在启动中，请等待状态变化，不要连续点击。",
-            "UIA 指 Windows 界面自动化。它让程序核对聊天列表、收件人和输入框。将电脑版微信切到「文件传输助手」，确保窗口已展开、输入框为空，回到 WeBridge 点「UIA 自检」。",
-            "若显示等待开放聊天控件，保持登录，收到新消息后再检查。若账号不对或出现安全警告，先停止桥接。不要靠重复发送测试来判断账号是否正确。"),
-
-        new Lesson("tasks", "只给文件传输助手发一条测试", "在微信「文件传输助手」看到带编号的测试文字，发送任务也显示已确认。此步骤只验证微信发送，不调用 AI。",
-            "先在微信打开「文件传输助手」。检查输入框没有文字、图片或待发文件，保存好其他未完成的操作。确认 WeBridge 顶部桥接状态为运行中。",
-            "点左侧「发送任务」→「测试文件传输助手」。再次核对当前账号和弹窗中的发送对象，再点「是」。这会真实发送一条带随机编号的文字。",
-            "暂时别切换微信聊天、复制内容或按回车。等程序核对目标、输入并提交，然后点「刷新」。切回微信，按编号核对发出记录。",
-            "若显示「待核对」，先看微信里是否已经有这条文字，再看输入框有没有草稿。展开「处理过程与耗时」查看卡在哪一步。不要立刻重试，以免重复发送。",
-            "本机试聊成功但本项失败时，排查微信窗口和桌面权限。本项成功但本机试聊失败时，回第 2 至 4 节检查引擎。"),
-
-        new Lesson("wechat", "接入第一条私聊", "「已接入」出现正确的私聊，收到对方的新消息后，微信中能看到一条对应回复。",
-            "先征得测试联系人的同意。在「微信桥接 → 接入一个聊天」的「搜索联系人或群名」输入备注名或昵称的一部分。候选来自当前账号的微信聊天列表。",
-            "展开「选择聊天」，确认前缀是「私聊」且姓名正确。重名时先在微信中核实身份。只输入搜索词还没有选中聊天。",
-            "普通私聊先保留默认聊天与看图，暂不开放附件、联网搜索或资料库。点「接入聊天」后向下找到「已接入」。私聊会自动回复，无需 @。",
-            "WorkBuddy 用户应接入自己掌控的另一微信号，并按下一节完成主人绑定后再测。普通私聊不会提交 WorkBuddy 任务。",
-            "请对方从另一账号发「请只回复测试收到」。在「发送任务」检查最新一轮，再到微信核对。自己从桥接账号发出的文字不能代替对方来信。",
-            "只想停掉这个聊天时，到「已接入」找到它并点「暂停」。需要再次接收时点「恢复」。要停止全部收发，点「停止桥接」。"),
-
-        new Lesson("wechat", "可选 · 绑定主人与审批", "「当前主人」显示你本人控制的联系人，并且这条私聊已接入。无需远程操作电脑时，可跳过本节。",
-            "分清两个身份。登录账号是运行自动回复的微信，主人是从另一微信账号发指令、接收审批的联系人。主人权限高，不要绑定群聊、陌生人或多人共用的账号。",
-            "先按上一节接入自己的私聊。打开同页「主人与微信审批」，在「搜索联系人」输入本人的备注名，再从「主人微信」下拉列表选中准确的联系人。",
-            "核对联系人后点「绑定主人」，看「当前主人」是否更新。接入私聊和绑定主人是两个独立操作，切换微信账号后请重新核对。",
-            "先从主人账号发一个无敏感信息的简短问题。遇到权限申请，请逐项核对请求来源、操作、路径及编号。确认无误才按提示回复「同意 编号」，将编号换成消息里的实际数字。",
-            "不认识的请求请拒绝，不要复制群友提供的批准指令。发错对象时先「停止桥接」，点「解除绑定」，再核对「已接入」中的范围。"),
-
-        new Lesson("wechat", "可选 · 群聊只在被 @ 时回复", "测试群里，普通闲聊不触发回复。用微信真实 @ 桥接账号并提问后，能收到对应回复。",
-            "先向群成员说明用途并取得必要授权。选一个小范围的测试群，确认所选引擎支持普通群聊。WorkBuddy 目前请改用主人私聊。",
-            "在「接入一个聊天」搜索群名，展开「选择聊天」，核对「群聊」前缀。将「群聊回复方式」设为「被 @ 时回复」，再点「接入聊天」。",
-            "在「已接入」检查该群自己的回复方式。如果群已经接入，直接在这里调整。选「收到消息就回复」会扩大触发范围，容易打扰群成员。",
-            "请一位群成员先发一句普通聊天，再从微信的 @ 列表点选桥接账号，并在同一条消息中提问。手打昵称不一定会产生真正的 @。",
-            "单独 @ 后，默认等待同一人接下来的 15 秒。需要调整时到「回复偏好」修改「单独 @ 后等待」，点「保存回复偏好」。同群不同成员共用一段对话，不要在群中输入私人信息。",
-            "暂不勾选保留未 @ 的群消息、补录来信或文件归档。文件归档开启后，没被 @ 的普通文件也可能被保存。"),
-
-        new Lesson("wechat", "附件、联网和资料库怎么选", "在「已接入」逐条复核，确认每个聊天只拥有需要的能力。资料库里只放允许该聊天取用的文件。",
-            "在「已接入」找到具体聊天。只需要聊天与看图时，保持默认。以下几项可以分别开启，并不要求全部勾选。主人私聊已含附件权限，搜索跟随所选引擎。",
-            "要处理该聊天发来的 PDF、Word 等文件，勾选「处理附件 · 读取与回传」。对方发送一份无隐私的测试文件，等微信接收完成，再问「这份文件的标题是什么」。",
-            "要拿到修改后的文件，直接提出格式和交付要求，例如「把这份 Word 的第一段润色，另存为 Word 发给我」。确认微信出现新的文件气泡，再检查文件内容。只读工作区可能不允许写入。",
-            "WorkBuddy 主人私聊也可先提问后紧接着发送附件。APK、ZIP 可以预览目录和部分文本，不代表可以读取全部二进制内容、安装软件或执行程序。",
-            "需要查询公开信息时才勾选「联网搜索 · DSH / 豆包」。豆包还取决于当前客户端模式。此选项不会让其他人获得电脑文件权限。",
-            "要让 DSH 或 Codex 在指定目录查资料，点「设置资料库」，选专用子文件夹，读完范围再确认，核对「检索资料库」选项。撤销时点「移除资料库」。群文件归档是将收到的文件存到本机，方向不同。"),
-
-        new Lesson("persona", "设置人设与回复习惯", "保存后，工作台显示正确的助理名称。在本机试聊用同一句话比较语气，再决定是否接入更多聊天。",
-            "打开「人设」，先选预设或在表单中填写名字，再描述性格、背景和说话方式。例如「先用两句话回答，必要时再列步骤」。",
-            "用完整自定义提示词时，填写完整内容再保存。不要在提示词里放密钥、账号口令或个人联系方式。人设只描述回复风格，不能替代工具权限设置。",
-            "点「保存人设」，看到保存提示后再离开页面。回「工作台」核对当前助理，并在「本机试聊」提问测试。",
-            "打开「微信桥接」，滚到底部「回复偏好」。同一人连发的消息默认等 1500 毫秒再合并。希望合并多条短句可以适当加长，希望更快可以缩短。",
-            "「每条回复」控制气泡数量上限。私聊、群聊历史轮数影响新建会话带入的记录。改完点「保存回复偏好」，不要把历史轮数当成清空记忆的按钮。"),
-
-        new Lesson("history", "核对任务与恢复上下文", "先确认微信里实际发出了什么，再决定是否需要重试。只重连有问题的那条聊天。",
-            "在「发送任务」点「刷新」，根据聊天名和时间找到对应一轮。「只看异常」可以缩小范围。页面只展示当前账号最近 40 轮。",
-            "展开「处理过程与耗时」。如果还在处理模型请求，先等这一轮完成。若已生成但微信未确认，检查目标聊天、输入框和实际气泡，避免二次发送。",
-            "点「查看记录」，或在「聊天记录」上方下拉框选择对应私聊、群聊或本机试聊。每个聊天有独立的上下文，两个群不会共用同一个任务。",
-            "若客户端原会话已被删除或无法恢复，先确认选择正确，再点「重连引擎会话」。下条消息会建立新的引擎会话，WeBridge 中已有的聊天记录和会话备注仍保留。",
-            "不要为了重连点「清空此处聊天记录」。该操作会清除所选聊天在 WeBridge 中的历史，并开始新的引擎会话。"),
-
-        new Lesson("voice", "可选 · 接收与发送语音", "先通过本机 WAV 测试和音色试听，再在取得同意的私聊里验证实际录音。只要文字聊天可以跳过。",
-            "进入「语音 → 接收语音」，勾选「把微信语音转成文字」。选择服务商，按服务商要求填写地址、模型和密钥，设置时长上限。外部语音服务可能产生费用。",
-            "点「保存识别设置」，再点「选 WAV 测试已保存设置」，使用一段不含隐私的清晰短语音。确认转写正确后再试微信来信。",
-            "在「发送语音」勾选「允许语音回复」，选择服务、语音模型和音色。先把自动语音概率设为 0，避免普通聊天频繁切换语音。",
-            "核对虚拟声卡和「微信发语音快捷键」。点「保存语音发送设置」再点「试听已保存音色」。能试听只表示合成成功，微信发送还需要录音设备和快捷键都正确。",
-            "在测试私聊明确要求「请用语音回复你好」，检查微信收到的是语音且有声音。若录到环境声或没有声音，先关闭语音回复，检查设备选择。"),
-
-        new Lesson("stickers", "可选 · 导入和发送表情包", "能在表情包库看到导入的图片，发送范围只包含你选中的聊天类型。",
-            "打开「表情包」，在「表情包库」的「导入到分类」选已有分类或填写新名称。点「导入图片」，选几张可分享的图片。",
-            "回到「发送设置」，勾选「启用表情包回复」。先只勾选「私聊」，确认效果合适再考虑群聊。",
-            "选择「发送分类」，按需要调整「自动发送概率」。概率控制符合条件时的发送机会，不代表隔一段时间自动发一张。点「保存发送设置」。",
-            "「收集已接入会话里缓存的表情包」会涉及其他人的内容，确认有权限再开。只想识别收到的表情，可在「微信桥接 → 回复偏好」单独设置。"),
-
-        new Lesson("diagnostics", "排查问题、备份与更新", "报告问题时附上版本号、出错时间、所选引擎和排查结果。请先去掉账号、密钥、路径和聊天原文。",
-            "打开「诊断」，点「重新自检」。看失败项目旁的具体原因。账号窗口失败时先核对账号，UIA 失败时再检查微信界面。展开「常见问题」可以搜索关键词。",
-            "在「内核和桥接日志」勾选「仅异常」，按刚才出错的时间查看记录。排查前先保留现场，别急着清屏或重置。",
-            "需要反馈时，保持「包含日志原文」未勾选，再点「导出日志」。分享前检查压缩包，即使是摘要也可能含敏感信息。不要直接发送整个数据目录。",
-            "「备份记忆」用于保存会话备注。需要完整备份时，先点「数据目录」确认位置，停止桥接并退出程序，再把目录复制到自己保管的安全位置。",
-            "左下角「检查更新」可以查看正式版。升级前等当前任务结束并保存设置。出现平台警告时，停止桥接并按微信官方提示处理，不要反复重试。")
-    };
-
     private Window guideWindow;
     private Button guideButton;
-    private int lastLesson;
+    private Border guideStrip;
+    private TextBlock guideTip;
+    private Button endGuide;
+    private bool guiding;
+    private string guidedChat, guidedAccount;
+    private Expander faqPanel;
 
     private Button GuideButton()
     {
@@ -263,7 +143,7 @@ internal sealed partial class WorkspaceWindow
         var book = HeaderIcon("M9,4 Q6,1 1,2 V15 Q6,14 9,17 Q12,14 17,15 V2 Q12,1 9,4 V17");
         book.Height = book.Width = 15;
         guideButton.Content = Row(book, new Border { Width = 7 }, Label("使用教程", 13, true));
-        guideButton.ToolTip = "查看逐步配置教程和免责声明";
+        guideButton.ToolTip = "快速上手与免责声明";
         AutomationProperties.SetName(guideButton, "使用教程");
         return guideButton;
     }
@@ -279,8 +159,8 @@ internal sealed partial class WorkspaceWindow
         var area = SystemParameters.WorkArea;
         var window = new Window {
             Owner = this, ShowInTaskbar = false, Title = "WeBridge  ·  使用教程",
-            Width = Math.Min(600, area.Width), Height = Math.Min(744, area.Height - 16),
-            MinWidth = 456, MinHeight = 410, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Width = Math.Min(494, area.Width), Height = Math.Min(468, area.Height - 16),
+            MinWidth = 396, MinHeight = 360, WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Background = Brush("#F2F7F5"), FontFamily = FontFamily, FontSize = FontSize,
             Foreground = Brush("#192A2D"), UseLayoutRounding = true, Icon = Icon
         };
@@ -291,88 +171,202 @@ internal sealed partial class WorkspaceWindow
         window.Show();
     }
 
-    private UIElement LessonView(Lesson lesson)
+    private UIElement QuickStep(string number, string title, string detail)
     {
-        var content = Column(Label(lesson.Title, 21, true), Gap(14));
-        for (int i = 0; i < lesson.Steps.Length; i++)
-        {
-            var number = Label((i + 1).ToString(), 12, true, "#0F665C");
-            number.VerticalAlignment = VerticalAlignment.Center;
-            number.TextAlignment = TextAlignment.Center;
-            var badge = new Border { Child = number, Width = 24, Height = 24, CornerRadius = new CornerRadius(8),
-                Background = Brush("#E2F2EB"), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0,0,10,0) };
-            var line = new DockPanel { Margin = new Thickness(0,0,0,12) };
-            DockPanel.SetDock(badge, Dock.Left);
-            line.Children.Add(badge);
-            line.Children.Add(HelpText(lesson.Steps[i], "#192A2D"));
-            content.Children.Add(line);
-        }
-        content.Children.Add(Card(Column(Label("完成后检查", 13, true, "#0F665C"), Gap(3),
-            HelpText(lesson.Check, "#235F55")), "#E2F2EB"));
-        return content;
+        var digit = Label(number, 14, true, "#0F665C");
+        digit.VerticalAlignment = VerticalAlignment.Center;
+        digit.TextAlignment = TextAlignment.Center;
+        var badge = new Border { Child = digit, Width = 30, Height = 30, CornerRadius = new CornerRadius(10),
+            Background = Brush("#E2F2EB"), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0,2,13,0) };
+        var line = new DockPanel();
+        DockPanel.SetDock(badge, Dock.Left);
+        line.Children.Add(badge);
+        line.Children.Add(Column(Label(title, 15, true), Gap(4), HelpText(detail)));
+        return line;
     }
 
     private UIElement GuideView(Action dismiss)
     {
-        var contents = new ComboBox { MaxDropDownHeight = 480, MinHeight = 34 };
-        AutomationProperties.SetName(contents, "教程目录");
-        for (int i = 0; i < Lessons.Length; i++)
-            contents.Items.Add((i + 1).ToString("00") + "    " + Lessons[i].Title);
-        contents.Items.Add("附录    免责声明与使用风险");
         var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(0,0,9,0) };
-        var count = Label("", 12, true, "#0F665C");
-        var heading = new DockPanel();
-        var review = Action("免责声明", delegate {
-            contents.SelectedIndex = contents.SelectedIndex == Lessons.Length ? lastLesson : Lessons.Length;
-        });
-        review.Margin = new Thickness(8,0,0,0);
-        DockPanel.SetDock(review, Dock.Right);
-        heading.Children.Add(review);
-        heading.Children.Add(Column(Label("使用教程", 18, true), Gap(3), count));
-        var header = Column(heading, Gap(12), contents, Gap(14));
-        var previous = Action("上一节", delegate { if (contents.SelectedIndex > 0) contents.SelectedIndex--; });
-        var open = Action("", delegate {
-            string page = Lessons[lastLesson].Page;
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        var steps = Card(Column(
+            QuickStep("1", "选好 AI", "选择已登录的引擎，保存后继续。"),
+            Gap(18), QuickStep("2", "连接微信", "选中要用的微信账号，等桥接开始运行。"),
+            Gap(18), QuickStep("3", "接入一个私聊", Text(settings, "engine") == "workbuddy"
+                ? "接入自己的另一个微信号，绑定为主人后发句“你好”。"
+                : "选好联系人，点「接入聊天」，请对方发句“你好”。")));
+        steps.Margin = new Thickness(0);
+        scroll.Content = Column(Label("让微信自动回复", 23, true), Gap(5),
+            HelpText("先在电脑上登录微信和你要用的 AI 客户端。"), Gap(16), steps);
+        var start = Action("带我设置", delegate {
             dismiss();
-            if (currentPage != page) Navigate(page);
-            Activate();
-        });
-        var next = Action("下一节", delegate {
-            if (contents.SelectedIndex == Lessons.Length) contents.SelectedIndex = lastLesson;
-            else if (lastLesson + 1 == Lessons.Length) dismiss();
-            else contents.SelectedIndex++;
+            BeginGuide();
         }, "AccentAction");
-        next.Margin = new Thickness(0);
-        var bar = new DockPanel();
-        DockPanel.SetDock(next, Dock.Right);
-        bar.Children.Add(next);
-        bar.Children.Add(Row(previous, open));
-        var footer = Column(Gap(12), bar);
-        contents.SelectionChanged += delegate {
-            int index = contents.SelectedIndex;
-            if (index < 0) return;
-            bool appendix = index == Lessons.Length;
-            if (!appendix) lastLesson = index;
-            count.Text = appendix ? "附录" : "第 " + (index + 1) + " 节  /  共 " + Lessons.Length + " 节";
-            review.Content = appendix ? "返回教程" : "免责声明";
-            previous.Visibility = open.Visibility = appendix ? Visibility.Collapsed : Visibility.Visible;
-            previous.IsEnabled = index > 0;
-            open.Content = "前往" + pages[Lessons[lastLesson].Page][0];
-            next.Content = appendix ? "返回教程" : index == Lessons.Length - 1 ? "完成" : "下一节";
-            scroll.Content = appendix ? Column(Label("免责声明与使用风险", 21, true), Gap(16), NoticeDetails())
-                : LessonView(Lessons[index]);
-            scroll.ScrollToTop();
-        };
-        contents.SelectedIndex = lastLesson;
-        var body = new DockPanel { Margin = new Thickness(18) };
-        DockPanel.SetDock(header, Dock.Top);
+        start.Margin = new Thickness(0);
+        start.MinHeight = 40;
+        var faq = Action("常见问题", delegate {
+            dismiss();
+            if (currentPage != "diagnostics") Navigate("diagnostics");
+            if (currentPage == "diagnostics" && faqPanel != null)
+            {
+                faqPanel.IsExpanded = true;
+                faqPanel.BringIntoView(new Rect(0, 0, 1, 110));
+            }
+        });
+        var review = new Button { Content = "免责声明", Style = (Style)FindResource("Action") };
+        var links = Row(faq, review);
+        links.HorizontalAlignment = HorizontalAlignment.Center;
+        foreach (var button in new[] { faq, review })
+        {
+            button.Background = button.BorderBrush = Brushes.Transparent;
+            button.Foreground = Brush("#52686B");
+            button.Margin = new Thickness(2,0,2,0);
+        }
+        var footer = Column(Gap(16), start, Gap(6), links);
+        var body = new DockPanel { Margin = new Thickness(22,20,22,10) };
         DockPanel.SetDock(footer, Dock.Bottom);
-        body.Children.Add(header);
         body.Children.Add(footer);
-        body.Children.Add(new Border { Child = scroll, Background = Brush("#FFFFFF"), CornerRadius = new CornerRadius(14),
-            Padding = new Thickness(17,15,5,8) });
+        body.Children.Add(scroll);
+        var main = scroll.Content;
+        review.Click += delegate {
+            bool showNotice = scroll.Content == main;
+            scroll.Content = showNotice ? Column(Label("免责声明与使用风险", 20, true), Gap(16), NoticeDetails()) : main;
+            scroll.ScrollToTop();
+            review.Content = showNotice ? "返回快速上手" : "免责声明";
+            start.Visibility = faq.Visibility = showNotice ? Visibility.Collapsed : Visibility.Visible;
+        };
         return body;
+    }
+
+    // Keep the instruction on the real settings page. Only explicit user actions change settings.
+    private Border GuideStrip()
+    {
+        guideTip = HelpText("", "#235F55");
+        guideTip.VerticalAlignment = VerticalAlignment.Center;
+        endGuide = Action("退出引导", delegate {
+            EndGuide();
+            if (currentPage != "engine" || modelPicker == null) Navigate(currentPage);
+        });
+        endGuide.Margin = new Thickness(12,0,0,0);
+        var line = new DockPanel();
+        DockPanel.SetDock(endGuide, Dock.Right);
+        line.Children.Add(endGuide);
+        line.Children.Add(guideTip);
+        guideStrip = new Border { Child = line, Visibility = Visibility.Collapsed, Background = Brush("#E2F2EB"),
+            Margin = new Thickness(23,10,23,0), Padding = new Thickness(16,8,10,8), CornerRadius = new CornerRadius(12) };
+        return guideStrip;
+    }
+
+    private UIElement guideConnection, guideConnected, guideContacts, guideOwner, guideResult;
+
+    private void BeginGuide()
+    {
+        // Keep edits intact when opening help from an already open engine form.
+        guiding = true;
+        guidedChat = guidedAccount = "";
+        if (currentPage != "engine") Navigate("engine");
+        if (currentPage != "engine") { EndGuide(); return; }
+        UpdateGuide();
+        if (enginePicker != null) enginePicker.BringIntoView();
+    }
+
+    private void EndGuide()
+    {
+        guiding = false;
+        guidedChat = guidedAccount = "";
+        guideStrip.Visibility = Visibility.Collapsed;
+    }
+
+    private UIElement GuideEnginePage()
+    {
+        var message = Label("", 13, false, "#9C4542");
+        var save = Action("保存并继续", delegate {
+            object previous;
+            bool hadEngine = settings.TryGetValue("engine", out previous);
+            settings["engine"] = Selected(enginePicker);
+            if (Save()) { Navigate("wechat"); return; }
+            if (hadEngine) settings["engine"] = previous;
+            else settings.Remove("engine");
+            message.Text = "设置未保存，请检查数据目录权限。";
+        }, "AccentAction");
+        var note = HelpText("");
+        Action describe = delegate {
+            note.Text = Selected(enginePicker) == "workbuddy" ? "WorkBuddy 只支持主人私聊，请准备你自己的另一个微信号。"
+                : "所有已接入聊天都会使用这个引擎，原有权限不变。";
+        };
+        enginePicker.SelectionChanged += delegate { describe(); };
+        describe();
+        return Column(Card(Column(Label("你在电脑上用哪个 AI？", 18, true), Gap(14), enginePicker, Gap(10),
+            note, Gap(18), Row(save), message)));
+    }
+
+    private bool IsGuideContact(Dictionary<string, object> contact)
+    {
+        string id = Text(contact, "wxid");
+        return id.Length > 0 && id != SelectedAccountId && id != "filehelper" &&
+               !id.EndsWith("@chatroom") && !Object.Equals(Value(contact, "isGroup"), true);
+    }
+
+    private void AddGuideChat(StackPanel page, StackPanel controls)
+    {
+        guideContacts = Card(controls);
+        guideOwner = Text(settings, "engine") == "workbuddy" ? ApprovalCard() : null;
+        guideResult = Card(Column(Label("试试第一条消息", 18, true), Gap(8),
+            HelpText("请对方发一句“你好”。在微信里看到自动回复，就设置好了。"),
+            Gap(10), HelpText("没收到回复？打开「发送任务」，按聊天名称查看处理结果。")));
+        var account = Label("当前微信  ·  " + SelectedAccountId, 13, true);
+        account.VerticalAlignment = VerticalAlignment.Center;
+        var status = new DockPanel();
+        DockPanel.SetDock(bridgeStop, Dock.Right);
+        status.Children.Add(bridgeStop);
+        status.Children.Add(account);
+        var connected = Column(Card(status));
+        connected.Children.Add(guideContacts);
+        if (guideOwner != null) connected.Children.Add(guideOwner);
+        connected.Children.Add(guideResult);
+        guideConnected = connected;
+        page.Children.Add(connected);
+    }
+
+    private void UpdateGuide()
+    {
+        if (!guiding) return;
+        guideStrip.Visibility = Visibility.Visible;
+        endGuide.Content = "退出引导";
+        if (currentPage == "engine")
+        {
+            guideTip.Text = "1 / 3　选一个已登录的 AI，保存后继续。";
+            return;
+        }
+        if (currentPage != "wechat" || guideConnection == null) return;
+        if (guidedAccount != SelectedAccount) guidedChat = "";
+        bool connected = SelectedAccount.Length > 0 && bridgeState == "running";
+        guideConnection.Visibility = connected ? Visibility.Collapsed : Visibility.Visible;
+        guideConnected.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
+        if (!connected)
+        {
+            guideTip.Text = SelectedAccount.Length == 0
+                ? "2 / 3　点选已登录的微信账号。选中后会尝试启动桥接。"
+                : bridgeState == "stopped" ? "2 / 3　核对当前微信账号，点「启动桥接」。"
+                : "2 / 3　正在连接微信，请稍等。";
+            bridgeStart.Visibility = SelectedAccount.Length > 0 && bridgeState == "stopped" ? Visibility.Visible : Visibility.Collapsed;
+            return;
+        }
+        bool added = !String.IsNullOrEmpty(guidedChat);
+        bool bind = added && guideOwner != null && Text(CurrentApprover(), "id") != guidedChat;
+        guideContacts.Visibility = added ? Visibility.Collapsed : Visibility.Visible;
+        if (guideOwner != null) guideOwner.Visibility = bind ? Visibility.Visible : Visibility.Collapsed;
+        guideResult.Visibility = added && !bind ? Visibility.Visible : Visibility.Collapsed;
+        if (!added)
+            guideTip.Text = guideOwner != null ? "3 / 3　选择你自己的另一个微信号，点「接入聊天」。"
+                                              : "3 / 3　选一位同意测试的好友，点「接入聊天」。";
+        else if (bind)
+            guideTip.Text = "3 / 3　核对刚接入的账号是你本人，再点「绑定主人」。";
+        else
+        {
+            guideTip.Text = "3 / 3　已接入私聊，等待对方发来消息。";
+            endGuide.Content = "完成引导";
+        }
     }
 
     // The third field contains alternate terms used in support requests.
@@ -479,6 +473,7 @@ internal sealed partial class WorkspaceWindow
             if (e.OriginalSource == panel && results.Children.Count == 0) filter();
         };
         search.TextChanged += delegate { filter(); };
+        faqPanel = panel;
         var card = Card(panel);
         card.Padding = new Thickness(16,13,16,13);
         return card;
@@ -521,15 +516,43 @@ internal sealed partial class WorkspaceWindow
         accept.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         if (!entered) throw new InvalidDataException("未能进入工作台。");
 
-        var guide = GuideView(delegate { });
-        var menu = HelpControls<ComboBox>(guide).Single();
-        for (int i = 0; i <= Lessons.Length; ++i)
-        {
-            menu.SelectedIndex = i;
-            if (i < Lessons.Length && (!pages.ContainsKey(Lessons[i].Page) || lastLesson != i))
-                throw new InvalidDataException("教程跳转有误。");
-        }
-        lastLesson = 0;
+        bool dismissed = false;
+        var guide = GuideView(delegate { dismissed = true; });
+        var links = HelpControls<Button>(guide).ToArray();
+        var review = links.Single(b => Equals(b.Content, "免责声明"));
+        review.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (!Equals(review.Content, "返回快速上手")) throw new InvalidDataException("无法重看声明。");
+        review.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        links.Single(b => Equals(b.Content, "带我设置")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (!dismissed || !guiding || currentPage != "engine" || !guideTip.Text.StartsWith("1 / 3"))
+            throw new InvalidDataException("未能开始快速上手。");
+        Navigate("wechat");
+        if (!guideTip.Text.StartsWith("2 / 3")) throw new InvalidDataException("账号指引缺失。");
+        settings["wechatAccount"] = "wxid_guide_abcd";
+        bridgeState = "running";
+        UpdateGuide();
+        if (!guideTip.Text.StartsWith("3 / 3")) throw new InvalidDataException("接入指引缺失。");
+        contacts.Add(Record("wxid", "wxid_test", "name", "好友"));
+        contacts.Add(Record("wxid", "test@chatroom", "name", "测试群"));
+        contacts.Add(Record("wxid", "filehelper", "name", "文件传输助手"));
+        FilterContacts();
+        if (contactPicker.Items.Count != 1) throw new InvalidDataException("新手引导应只展示好友。");
+        guidedAccount = SelectedAccount;
+        guidedChat = "wxid_test";
+        settings["engine"] = "workbuddy";
+        Navigate("wechat");
+        if (!guideTip.Text.Contains("绑定主人") || approvalPicker.Items.Count != 1 ||
+            guideOwner.Visibility != Visibility.Visible) throw new InvalidDataException("主人权限提示缺失。");
+        settings.Remove("engine");
+        Navigate("wechat");
+        if (guideResult.Visibility != Visibility.Visible) throw new InvalidDataException("缺少测试提示。");
+        settings.Remove("wechatAccount");
+        contacts.Clear();
+        bridgeState = "stopped";
+        endGuide.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (guiding || guideStrip.Visibility != Visibility.Collapsed) throw new InvalidDataException("无法退出引导。");
+        links.Single(b => Equals(b.Content, "常见问题")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (currentPage != "diagnostics" || !faqPanel.IsExpanded) throw new InvalidDataException("常见问题未展开。");
         var faq = (Expander)((Border)FrequentlyAskedQuestions()).Child;
         faq.IsExpanded = true;
         var search = HelpControls<TextBox>(faq).Single();

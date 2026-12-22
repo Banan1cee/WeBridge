@@ -30,9 +30,9 @@ const examples = [
   },
   {
     lines: [
-      ['me', '@Webrige 明天骑行，早上 8 点在南门集合，帮我写个通知。'],
+      ['me', '@WeBridge 明天骑行，早上 8 点在南门集合，帮我写个通知。'],
       ['', '明早 8 点南门集合，一起骑行！记得带好头盔和水。'],
-      ['me', '@Webrige 改到北门，时间不变。'],
+      ['me', '@WeBridge 改到北门，时间不变。'],
       ['', '明早 8 点北门集合，一起骑行！记得带好头盔和水。']
     ],
     hint: '群聊默认被 @ 时回复，沿用本群的上下文和权限。'
@@ -56,14 +56,14 @@ document.querySelector('.secondary').addEventListener('click', () => show(0));
 
 // Keep the verified static download if the release API is unavailable or packaging changes.
 async function refreshRelease() {
-  const repo = 'whalegirl12/Webrige';
+  const repo = 'whalegirl12/WeBridge';
   const response = await fetch('https://api.github.com/repos/' + repo + '/releases/latest', {
     credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(6000)
   });
   if (!response.ok) return;
   const {tag_name: tag, assets} = await response.json();
   if (!/^v\d+(\.\d+)+$/.test(tag)) return;
-  const name = 'Webrige-' + tag.slice(1) + '-Setup-x64.exe';
+  const name = 'WeBridge-' + tag.slice(1) + '-Setup-x64.exe';
   const installer = assets.find(file => file.name === name);
   if (!installer?.size) return;
   const root = 'https://github.com/' + repo + '/releases/';

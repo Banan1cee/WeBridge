@@ -8,7 +8,9 @@ WeBridge 是 Windows 上的微信桥接程序。它把已接入会话里的消�
 
 ## 下载和使用
 
-下载 [WeBridge 1.3.6 正式版（Windows x64）](https://github.com/whalegirl12/WeBridge/releases/tag/v1.3.6)，选择 `WeBridge-1.3.6-Setup-x64.exe`。首次使用可从顶部「使用教程 → 带我设置」开始。
+下载 [WeBridge 1.3.7 正式版（Windows x64）](https://github.com/whalegirl12/WeBridge/releases/tag/v1.3.7)，选择 `WeBridge-1.3.7-Setup-x64.exe`。首次使用可从顶部「使用教程 → 带我设置」开始。
+
+**第三方模型**　先在 DSH 或 Codex 中配置并试用模型，再到 WeBridge「模型与推理」点击「刷新模型与推理」，选中模型并保存。DSH 会标注提供商，Codex 会列出客户端提供的模型，并补充已配置但未列出的自定义默认模型。切换模型后，推理档位会随模型更新。
 
 已安装旧版的用户可继续使用应用左下角的「检查更新」。覆盖安装沿用现有安装目录和会话数据。
 

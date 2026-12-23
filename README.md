@@ -8,7 +8,7 @@ WeBridge 是 Windows 上的微信桥接程序。它把已接入会话里的消�
 
 ## 下载和使用
 
-下载 [WeBridge 1.3.5 正式版（Windows x64）](https://github.com/whalegirl12/WeBridge/releases/tag/v1.3.5)，选择 `WeBridge-1.3.5-Setup-x64.exe`。首次使用可从顶部「使用教程 → 带我设置」开始。
+下载 [WeBridge 1.3.6 正式版（Windows x64）](https://github.com/whalegirl12/WeBridge/releases/tag/v1.3.6)，选择 `WeBridge-1.3.6-Setup-x64.exe`。首次使用可从顶部「使用教程 → 带我设置」开始。
 
 已安装旧版的用户可继续使用应用左下角的「检查更新」。覆盖安装沿用现有安装目录和会话数据。
 

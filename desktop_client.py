@@ -1389,8 +1389,26 @@ class WorkBuddyWindow(WindowsApp):
     default_description = '当前为默认模式，可高效执行并完成任务。'
 
     def ask_chip(self, scope):
-        # A prompt or message containing the word Ask cannot be mode evidence.
-        # Only accept the composer's own "exit Ask" button.
+        # 5.13.2 leaves a status chip in the toolbar. Its clear button exists
+        # only while hovered. Never use text from the editor or the transcript.
+        bars = self.find(scope, lambda c: c.ControlTypeName == 'StatusBarControl'
+                         and c.AriaRole == 'status' and not c.IsOffscreen, depth=2)
+        chips = []
+        for bar in bars:
+            labels = self.find(bar, lambda c: c.ControlTypeName == 'TextControl'
+                               and c.Name == '仅问答' and not c.IsOffscreen, depth=1)
+            if not labels:
+                continue
+            parent = bar.GetParentControl()
+            container = parent.GetParentControl() if parent and parent.ControlTypeName == 'GroupControl' else None
+            if (len(labels) != 1 or not container or not scope.GetRuntimeId()
+                    or container.GetRuntimeId() != scope.GetRuntimeId()):
+                raise AcpError('WorkBuddy 问答状态不属于当前输入区，未提交。')
+            chips.append(bar)
+        if len(chips) > 1:
+            raise AcpError('WorkBuddy 问答状态不唯一，未提交。')
+        if chips:
+            return chips[0]
         buttons = self.find(scope, lambda c: c.ControlTypeName == 'ButtonControl' and not c.IsOffscreen
                             and c.Name == '退出仅问答模式', depth=8)
         return buttons[0] if len(buttons) == 1 else None
@@ -1585,10 +1603,10 @@ class WorkBuddyWindow(WindowsApp):
             time.sleep(0.15)
             self._composer_cache = None
             try:
-                editor, scope = self.composer(self.document())
                 if quick:
                     self.verify_quick_chat()
-                elif self.quick_controls(scope):
+                editor, scope = self.composer(self.document())
+                if not quick and self.quick_controls(scope):
                     continue
                 if not self.editor_text(editor):
                     return
@@ -1722,7 +1740,13 @@ class WorkBuddyWindow(WindowsApp):
             value = pattern.Value if pattern else None
             if value == '' or value in ('\ufeff\n' + text, '\ufeff\r\n' + text):
                 cached = getattr(self, '_composer_cache', None)
-                if cached and cached[0] is editor:
+                # UIA returns new Python wrappers for the same editor after
+                # mode verification. Keep the empty hint tied to that control.
+                same = cached and cached[0] is editor
+                if cached and not same:
+                    current_id = editor.GetRuntimeId()
+                    same = current_id and current_id == cached[0].GetRuntimeId()
+                if same:
                     button = self.send_button(cached[1])
                     if (button is not None and not button.IsEnabled and
                             self.find(editor, lambda c: c.ControlTypeName == 'TextControl'

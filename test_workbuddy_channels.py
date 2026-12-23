@@ -55,6 +55,75 @@ class WorkBuddyChannels(unittest.TestCase):
         self.enterContext(patch.dict(sys.modules, {'win32api': self.cursor}))
         self.enterContext(patch('desktop_client.time.sleep'))
 
+    def add_status(self):
+        toolbar = control('Group', '', identity=5)
+        bar = control('StatusBar', '', identity=6, role='status')
+        toolbar.GetParentControl.return_value = self.scope
+        bar.GetParentControl.return_value = toolbar
+        self.tree[self.scope].append(bar)
+        self.tree[bar] = [control('Text', '仅问答')]
+        return bar
+
+    def test_5132_active_ask_without_hover_does_not_toggle_off(self):
+        bar = self.add_status()
+        self.toggle.ToggleState = 1
+        self.label.Name = '当前为问答模式，适合问问题，找思路，无法做执行。'
+        self.panel.select_home_mode(quick=True)
+        self.assertTrue(self.panel._ask_verified)
+        self.expand.Expand.assert_not_called()
+        self.toggle.Toggle.assert_not_called()
+        self.tree[bar].append(control('Button', '清除仅问答模式'))
+        self.panel.editor_text.return_value = '群聊问题'
+        self.panel.verify_quick_chat()
+        self.tree[self.scope].remove(bar)
+        with self.assertRaises(AcpError):
+            self.panel.verify_quick_chat()
+
+    def test_new_ask_uses_status_after_switch_and_before_submit(self):
+        self.toggle.Toggle.side_effect = self.add_status
+        self.panel.select_home_mode(quick=True)
+        self.toggle.Toggle.assert_called_once()
+        self.panel.editor_text.return_value = '群聊内容'
+        self.panel.verify_quick_chat()
+        self.editor.GetRuntimeId.return_value = [404]
+        with self.assertRaises(AcpError):
+            self.panel.verify_quick_chat()
+
+    def test_status_cannot_be_spoofed_by_text_or_another_editor(self):
+        self.tree[self.scope].extend([control('Text', '仅问答'), control('Button', '清除仅问答模式')])
+        with self.assertRaises(AcpError):
+            self.panel.verify_quick_chat()
+        bar = self.add_status()
+        bar.IsOffscreen = True
+        with self.assertRaises(AcpError):
+            self.panel.verify_quick_chat()
+        bar.IsOffscreen = False
+        bar.GetParentControl.return_value.GetParentControl.return_value = control('Group', '', identity=99)
+        with self.assertRaises(AcpError):
+            self.panel.verify_quick_chat()
+        bar.GetParentControl.return_value.GetParentControl.return_value = self.scope
+        self.add_status()
+        with self.assertRaises(AcpError):
+            self.panel.verify_quick_chat()
+
+    def test_placeholder_uses_live_uia_identity_after_composer_refresh(self):
+        p = self.panel
+        del p.editor_text
+        new = control('Edit', '', identity=1)
+        p._composer_cache = (new, self.scope, [4])
+        self.editor.GetPattern.return_value.Value = '\ufeff\n' + p.work_hint
+        self.tree[self.editor] = [control('Text', p.work_hint)]
+        button = control('Button', '发送')
+        button.IsEnabled = False
+        self.tree[self.scope].append(button)
+        self.assertEqual(p.editor_text(self.editor), '')
+        new.GetRuntimeId.return_value = [3]
+        self.assertEqual(p.editor_text(self.editor), p.work_hint)
+        new.GetRuntimeId.return_value = [1]
+        button.IsEnabled = True
+        self.assertEqual(p.editor_text(self.editor), p.work_hint)
+        self.editor.GetPattern.return_value.SetValue.assert_not_called()
+
     def test_workbuddy_new_task_uses_nested_ask_switch_once(self):
         self.panel.select_home_mode(quick=True)
         self.toggle.Toggle.assert_called_once()

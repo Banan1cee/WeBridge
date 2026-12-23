@@ -20,7 +20,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("WeBridge")]
 [assembly: System.Reflection.AssemblyProduct("WeBridge")]
-[assembly: System.Reflection.AssemblyVersion("1.3.5.0")]
+[assembly: System.Reflection.AssemblyVersion("1.3.6.0")]
 
 internal static class Program
 {

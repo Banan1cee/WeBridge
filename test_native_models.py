@@ -69,6 +69,36 @@ class NativeModels(unittest.TestCase):
                 self.assertEqual(params.get('config'), {'model_reasoning_effort': expected} if expected else None)
                 self.assertEqual(engine.turn.call_args.args[2], expected)
 
+    def test_codex_exposes_configured_model_missing_from_catalog_without_inventing_efforts(self):
+        engine = Codex(Path.cwd(), threading.Event(), Mock(), Mock())
+        engine.ensure = Mock(return_value='work')
+        engine.client, engine.turn = Mock(), Mock(return_value='OK')
+        engine.default_model = 'my-local'
+        engine.client.call.side_effect = [
+            {'data': [dict(model='other', supportedReasoningEfforts=[dict(reasoningEffort='high')])]},
+            {'thread': {'id': 't'}}]
+        catalog = engine.catalog({}, '')
+        self.assertEqual(catalog['currentModel'], 'my-local')
+        self.assertIn('my-local', [row['id'] for row in catalog['models']])
+        self.assertEqual((catalog['reasoning'], catalog['currentReasoning']), ([], ''))
+        engine.execute({'codexModelChoice': 'my-local'}, '', lambda _: None, Mock(), 'test', Mock())
+        params = engine.client.call.call_args.args[1]
+        self.assertEqual(params['model'], 'my-local')
+        self.assertNotIn('config', params)
+        self.assertIsNone(engine.turn.call_args.args[2])
+
+    def test_codex_default_on_later_page_is_not_duplicated_or_unhidden(self):
+        for hidden in (True, False):
+            engine = Codex(Path.cwd(), threading.Event(), Mock(), Mock())
+            engine.ensure = Mock(return_value='work')
+            engine.client = Mock()
+            engine.default_model = 'configured'
+            engine.client.call.side_effect = [
+                {'data': [], 'nextCursor': 'page2'},
+                {'data': [dict(id='configured', displayName='Custom', hidden=hidden)]}]
+            catalog = engine.catalog({}, '')
+            self.assertEqual([row['name'] for row in catalog['models']], [] if hidden else ['Custom'])
+
     def test_codex_never_uses_another_models_efforts_for_missing_model(self):
         engine = Codex(Path.cwd(), threading.Event(), Mock(), Mock())
         engine.ensure = Mock(return_value='work')

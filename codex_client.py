@@ -287,12 +287,16 @@ class Codex:
 
     def read_models(self):
         rows = {}
+        configured = self.default_model
+        listed = False
         params = {'limit': 100}
         seen = set()
         while True:
             result = self.client.call('model/list', params)
             for row in result.get('data', []):
                 model = row.get('model') or row.get('id')
+                if model == configured:
+                    listed = True
                 if model and not row.get('hidden'):
                     rows[model] = dict(row, model=model)
             cursor = result.get('nextCursor')
@@ -300,6 +304,11 @@ class Codex:
                 break
             seen.add(cursor)
             params = {'limit': 100, 'cursor': cursor}
+        # A custom provider's configured model can be absent from every page
+        # of model/list. Use only the client's own config/read value, with no
+        # inferred efforts. Respect a model explicitly marked hidden.
+        if not listed and isinstance(configured, str) and configured.strip():
+            rows[configured] = {'model': configured, 'displayName': configured + ' · Codex 已配置'}
         self.models = rows
 
     def model_options(self, model):

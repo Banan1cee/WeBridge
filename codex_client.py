@@ -205,6 +205,8 @@ class Codex:
         self.on_event, self.permissions, self.tools = on_event, permissions, tools
         self.client, self.key = None, None
         self.loaded = set()
+        self.models = None
+        self.default_model = None
         self.ensure_lock = threading.Lock()
 
     def prewarm(self, settings, system=''):
@@ -250,6 +252,9 @@ class Codex:
                     self.connect(executable, workspace, RESTRICTED_OVERRIDES + disabled)
                     config = self.client.call('config/read', {'cwd': workspace})['config']
                 self.verify_restricted_config(config)
+            else:
+                config = self.client.call('config/read', {'cwd': workspace}).get('config') or {}
+            self.default_model = config.get('model')
             account = self.client.call('account/read', {'refreshToken': False})
             if account.get('requiresOpenaiAuth') and not account.get('account'):
                 raise AcpError('请先在本机 Codex 登录，再回 WeBridge。')
@@ -280,35 +285,64 @@ class Codex:
                 or filesystem != {':root': 'deny'} or (profile.get('network') or {}).get('enabled') is not False):
             raise AcpError('Codex 未确认会话的隔离配置，未提交任务。')
 
-    def catalog(self, settings, system, selected=''):
-        self.ensure(settings)
+    def read_models(self):
         rows = {}
         params = {'limit': 100}
         seen = set()
         while True:
             result = self.client.call('model/list', params)
             for row in result.get('data', []):
-                if row.get('model') and not row.get('hidden'):
-                    rows[row['model']] = row
+                model = row.get('model') or row.get('id')
+                if model and not row.get('hidden'):
+                    rows[model] = dict(row, model=model)
             cursor = result.get('nextCursor')
             if not cursor or cursor in seen:
                 break
             seen.add(cursor)
             params = {'limit': 100, 'cursor': cursor}
-        rows = list(rows.values())
-        current = next((row for row in rows if row['model'] == selected), None)
-        current = current or next((row for row in rows if row.get('isDefault')), rows[0] if rows else {})
-        efforts = current.get('supportedReasoningEfforts', [])
-        return {'models': [{'id': row['model'], 'name': row.get('displayName') or row['model'],
-                            'description': row.get('description', '')} for row in rows],
-                'reasoning': [{'id': row['reasoningEffort'], 'name': row['reasoningEffort'],
-                               'description': row.get('description', '')} for row in efforts if row.get('reasoningEffort')],
-                'currentModel': current.get('model', ''), 'currentReasoning': current.get('defaultReasoningEffort', '')}
+        self.models = rows
+
+    def model_options(self, model):
+        if self.models is None:
+            self.read_models()
+        key = model or self.default_model
+        if key:
+            current = self.models.get(key, {})
+        else:
+            current = next((row for row in self.models.values() if row.get('isDefault')), {})
+        efforts = [{'id': row['reasoningEffort'], 'name': row.get('displayName') or row['reasoningEffort'],
+                    'description': row.get('description', '')}
+                   for row in current.get('supportedReasoningEfforts') or [] if row.get('reasoningEffort')]
+        supported = {item['id'] for item in efforts}
+        # Keep the existing light default only on models that actually offer it.
+        default = current.get('defaultReasoningEffort')
+        if DEFAULT_REASONING in supported or (not self.models and not key):
+            default = DEFAULT_REASONING
+        elif supported and default not in supported:
+            default = None
+        return current, efforts, default or None
+
+    def catalog(self, settings, system, selected=''):
+        if settings.get('refreshDesktopOptions'):
+            self.close()
+        self.ensure(settings)
+        self.read_models()
+        current, efforts, default = self.model_options(selected)
+        result = {'models': [{'id': row['model'], 'name': row.get('displayName') or row['model'],
+                              'description': row.get('description', '')} for row in self.models.values()],
+                  'reasoning': efforts, 'currentModel': current.get('model', ''),
+                  'currentReasoning': default or ''}
+        if selected and not current:
+            result['message'] = 'Codex 未列出所选模型，请刷新或重新选择。'
+        return result
 
     def execute(self, settings, system, previous, remember, text, context, attachments=(), control=None):
         workspace = self.ensure(settings)
         model = settings.get('codexModelChoice') or None
         effort = settings.get('codexReasoning') or None
+        current, efforts, default = self.model_options(model)
+        if current and effort and effort not in {row['id'] for row in efforts}:
+            raise AcpError('当前 Codex 模型不支持已保存的推理档位，请刷新「模型与推理」后重新选择。')
         sandbox = 'read-only' if settings.get('permission') == 'read-only' else 'workspace-write'
         scope = settings.get('capability', 'owner')
         params = {'cwd': workspace, 'model': model, 'developerInstructions': system,
@@ -331,8 +365,9 @@ class Codex:
                                           sort_keys=True).encode()).hexdigest()
         # Keep the existing session signature when applying the default to an
         # unset preference so existing threads can resume at the new effort.
-        effort = effort or DEFAULT_REASONING
-        params.setdefault('config', {'model_reasoning_effort': effort})
+        effort = effort or default
+        if effort:
+            params.setdefault('config', {'model_reasoning_effort': effort})
         saved = previous(stamp)
         identifier = saved
         result = None
@@ -354,10 +389,11 @@ class Codex:
                 self.close()
                 raise AcpError('Codex 未确认本轮会话的只读权限，未提交任务。')
             confirmed = result.get('reasoningEffort')
-            if confirmed != effort:
+            if effort and confirmed != effort:
                 raise AcpError('Codex 未确认所选推理档位，请在「模型与推理」查看该模型支持的档位。')
-            self.on_event('log', stage='reasoning', status='configured',
-                          message='Codex 推理档位 ' + confirmed)
+            if confirmed:
+                self.on_event('log', stage='reasoning', status='configured',
+                              message='Codex 推理档位 ' + confirmed)
         if identifier != saved:
             remember(stamp, identifier)
         self.loaded.add(identifier)
@@ -402,7 +438,10 @@ class Codex:
             elif method == 'turn/completed' and (not turn_id or data['turn']['id'] == turn_id):
                 terminal = data['turn']
 
-        start = self.client.request('turn/start', {'threadId': identifier, 'input': prompt, 'effort': effort})
+        params = {'threadId': identifier, 'input': prompt}
+        if effort:
+            params['effort'] = effort
+        start = self.client.request('turn/start', params)
         deadline = time.monotonic() + 300
         try:
             while time.monotonic() < deadline:
@@ -469,4 +508,5 @@ class Codex:
         if self.client:
             self.client.close()
         self.client, self.key = None, None
+        self.models = self.default_model = None
         self.loaded.clear()

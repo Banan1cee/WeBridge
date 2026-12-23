@@ -211,9 +211,22 @@ internal sealed partial class WorkspaceWindow : Window
         Pick(enginePicker, "codex");
         if (!EditingCodex || ModelKey != "codexModelChoice")
             throw new InvalidDataException("无法选择 Codex 引擎。");
+        ApplyModelCatalog(Record("engine", "codex", "generation", modelGeneration,
+            "models", new[] { Record("id", "local-a", "name", "Local A"), Record("id", "local-b", "name", "Local B") },
+            "currentModel", "local-a", "currentReasoning", "low",
+            "reasoning", new[] { Record("id", "low", "name", "low"), Record("id", "high", "name", "high") }));
         var defaultReasoning = reasoningPicker.Items[0] as ComboBoxItem;
         if (defaultReasoning == null || Convert.ToString(defaultReasoning.Content) != "默认 · 低")
             throw new InvalidDataException("Codex 默认推理档位显示有误。");
+        Pick(reasoningPicker, "high");
+        Pick(modelPicker, "local-b");
+        if (reasoningPicker.IsEnabled || Selected(reasoningPicker) != "")
+            throw new InvalidDataException("切换模型后保留了上一模型的推理档位。");
+        ApplyModelCatalog(Record("engine", "codex", "generation", modelGeneration,
+            "models", new[] { Record("id", "local-b", "name", "Local B") },
+            "currentModel", "local-b", "currentReasoning", "", "reasoning", new object[0]));
+        if (reasoningPicker.IsEnabled || Selected(modelPicker) != "local-b" || Selected(reasoningPicker) != "")
+            throw new InvalidDataException("没有推理档位的模型不应附加推理设置。");
         PersonaPage(true);
         settings["wechatAccount"] = "wxid_first_abcd";
         settings["routes"] = new[] { Record("id", "shared", "account", "wxid_first", "name", "当前账号"),

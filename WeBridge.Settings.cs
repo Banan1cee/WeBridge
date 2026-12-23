@@ -83,7 +83,19 @@ internal sealed partial class WorkspaceWindow
         panel.Children.Add(Row(Action("刷新模型与推理", delegate { LoadModels(Selected(modelPicker), true); }), modelStatus));
         panel.Children.Add(Gap(14));
         FillModels(Text(settings, ModelKey), Text(settings, ReasoningKey));
-        modelPicker.SelectionChanged += delegate { if (!fillingModel) LoadModels(Selected(modelPicker)); };
+        modelPicker.SelectionChanged += delegate
+        {
+            if (fillingModel) return;
+            if (!EditingDesktopApp)
+            {
+                // Never submit the previous model's effort while waiting for a new list.
+                reasoningPicker.Items.Clear();
+                reasoningPicker.Items.Add(Choice("", "跟随模型默认"));
+                reasoningPicker.SelectedIndex = 0;
+                reasoningPicker.IsEnabled = false;
+            }
+            LoadModels(Selected(modelPicker));
+        };
         LoadModels(Text(settings, ModelKey));
     }
 
@@ -143,8 +155,9 @@ internal sealed partial class WorkspaceWindow
             Pick(modelPicker, selected);
             reasoningPicker.Items.Clear();
             string defaultEffort = Text(modelCatalog, "currentReasoning");
-            string defaultReasoningLabel = EditingCodex ? "默认 · 低" : defaultEffort.Length > 0
-                ? "客户端默认 · " + EffortName(defaultEffort, defaultEffort) : "跟随模型默认";
+            string defaultReasoningLabel = defaultEffort.Length > 0
+                ? (EditingCodex ? "默认 · " : "客户端默认 · ") + EffortName(defaultEffort, defaultEffort)
+                : "跟随模型默认";
             reasoningPicker.Items.Add(Choice("", defaultReasoningLabel));
             foreach (var option in efforts)
                 reasoningPicker.Items.Add(Choice(Text(option, "id"), EffortName(Text(option, "id"), Text(option, "name")), Text(option, "description")));
@@ -168,7 +181,10 @@ internal sealed partial class WorkspaceWindow
         modelCatalog = data;
         modelCatalogs[Selected(enginePicker)] = data;
         if (modelPicker == null || currentPage != "engine") return;
-        FillModels(Selected(modelPicker), Selected(reasoningPicker));
+        string effort = Selected(reasoningPicker);
+        if (!EditingDesktopApp && !Items(Value(data, "reasoning")).Any(item => Text(item, "id") == effort))
+            effort = "";
+        FillModels(Selected(modelPicker), effort);
         modelStatus.Text = Text(data, "message",
             reasoningPicker.IsEnabled ? "档位越高，通常分析越深入，回复也更慢。" : "当前模型没有可调整的推理档位。");
     }

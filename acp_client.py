@@ -10,6 +10,7 @@ import queue
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -218,6 +219,20 @@ def choices(option):
     return result
 
 
+def model_choices(option):
+    """Keep the opaque ACP value; names alone are not unique across providers."""
+    labels = {'deepseek-account': 'DSH 账号', 'deepseek-official': 'API Key'}
+    groups = {group.get('group'): group.get('name') for group in option.get('options') or []
+              if group.get('group') and isinstance(group.get('options'), list)}
+    models = choices(option)
+    for item in models:
+        provider, _ = selected_model(item['id'])
+        source = labels.get(provider) or groups.get(provider) or provider
+        if source:
+            item['name'] += ' · ' + source
+    return models
+
+
 def acp_error_message(error):
     detail = (str(error.get('message', '')) + ' ' + str(error.get('data', ''))).casefold()
     credential_error = any(term in detail for term in (
@@ -408,6 +423,8 @@ class Harness:
         self.permissions = permissions
         self.home = home or harness_home()
         self.provider = provider
+        self.model_profile = {}
+        self.profile_key = None
         self.tools = tools
         self.client = None
         self.signature = ''
@@ -427,9 +444,43 @@ class Harness:
             raise AcpError('请先在 DeepSeek Harness 打开一个项目，或在「引擎」选择工作区。')
         return str(Path(workspace).resolve(strict=True))
 
-    def configured_model(self, settings):
-        provider, selected = selected_model(settings.get('modelChoice'))
-        return selected if provider == self.provider else (settings.get('model', '') or 'deepseek-v4-flash')
+    def read_model_profile(self, argv, env):
+        # Desktop and ACP have separate profiles. Let DSH's own adapter expand
+        # the configured models; never load the desktop's plugins or tool policy.
+        path = self.home / 'profiles/desktop/cordis.patch.yml'
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            self.profile_key, self.model_profile = None, {}
+            return
+        key = (argv[0], argv[2], stat.st_mtime_ns, stat.st_size)
+        if key == self.profile_key:
+            return
+        reader = Path(__file__).with_name('harness_models.cjs')
+        try:
+            result = subprocess.run([argv[0], str(reader), argv[2], str(path)], env=env,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), timeout=6, check=True)
+            self.model_profile = json.loads(result.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise AcpError('无法读取 DSH 的模型配置，请在 DSH 中检查模型设置后刷新。') from error
+        self.profile_key = key
+
+    def configured_route(self, settings):
+        provider, model = selected_model(settings.get('modelChoice'))
+        if provider:
+            return provider, model
+        if self.model_profile.get('provider') and self.model_profile.get('model'):
+            return self.model_profile['provider'], self.model_profile['model']
+        return self.provider, settings.get('model') or 'deepseek-v4-flash'
+
+    def default_effort(self, route, options):
+        profile = self.model_profile
+        if route == (profile.get('provider'), profile.get('model')):
+            effort = profile.get('reasoning')
+            if effort and any(row['id'] == effort for row in choices(options)):
+                return effort
+        return ''
 
     def ensure(self, settings, system):
         with self.ensure_lock:
@@ -440,45 +491,51 @@ class Harness:
         if not executable:
             raise AcpError('未找到可用的 DeepSeek Harness 或 DSH Desktop。可在「模型与推理 → 高级设置」选择引擎程序。')
         workspace = self.workspace(settings)
-        model = self.configured_model(settings)
         mode = 'read-only' if settings.get('permission') == 'read-only' else 'workspace-write'
+        env = {key: value for key, value in os.environ.items() if not key.upper().startswith(
+               ('DSH_', 'ELECTRON_', 'NODE_OPTIONS', 'NODE_PATH', 'WEBRIGE_DEEPSEEK'))}
+        env.update(DSH_HOME=str(self.home), DSH_PERMISSION_MODE=mode)
+        runtime = Path(__file__).resolve().parent / 'persona-runtime' / 'node.exe'
+        argv = harness_command(executable, runtime)
+        if Path(argv[0]) != runtime:
+            env['ELECTRON_RUN_AS_NODE'] = '1'
+        self.read_model_profile(argv, env)
+        provider, model = self.configured_route(settings)
         scope = settings.get('capability', 'owner')
         binding_text = getattr(system, 'binding_text', system)
         # Display-only product name changes should not invalidate native sessions.
         tools_stamp = [hashlib.sha256(Path(__file__).with_name(name).read_bytes()
                                       .replace(b'WeBridge', b'Webrige')).hexdigest()
                        for name in ('wechat_tools.py', 'harness_permissions.mjs')]
-        stamp = hashlib.sha256(json.dumps([executable, workspace, binding_text, settings.get('persona'), self.provider, model, mode, scope, tools_stamp],
+        stamp = hashlib.sha256(json.dumps([executable, workspace, binding_text, settings.get('persona'), provider, model, mode, scope, tools_stamp],
                                          ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()
-        signature = (stamp, system)
+        signature = (stamp, system, self.profile_key)
         if self.client and self.signature == signature and self.client.child.poll() is None:
             return workspace, stamp
         self.close()
-        patch = self.state / 'webridge-harness.json'
         guard = Path(__file__).with_name('harness_permissions.mjs').resolve(strict=True)
-        rows = [{'id': 'acp', 'config': {'provider': self.provider, 'model': model}},
+        rows = [{'id': 'acp', 'config': {'provider': provider, 'model': model}},
                 {'id': 'system-prompt', 'config': {'personaPrefix': system}},
                 {'id': 'sandbox-policy', 'config': {'mode': mode, 'workspaceRoot': workspace}},
                 {'id': 'approval', 'config': {'policy': 'ask'}},
                 {'insert': [{'id': 'webrige-tool-permissions', 'name': guard.as_uri(),
                              'config': {'workspace': workspace, 'trusted': mode == 'workspace-write', 'scope': scope}}]}]
-        patch.write_text(json.dumps(rows, ensure_ascii=False), encoding='utf-8')
-        env = {key: value for key, value in os.environ.items() if not key.upper().startswith(
-               ('DSH_', 'ELECTRON_', 'NODE_OPTIONS', 'NODE_PATH', 'WEBRIGE_DEEPSEEK'))}
-        env.update(DSH_HOME=str(self.home), DSH_PERMISSION_MODE=mode)
+        if providers := self.model_profile.get('providers'):
+            rows.append({'id': 'llm-pi-ai', 'config': {'providers': providers}})
         profile = 'webrige' if scope == 'owner' else 'webrige-restricted'
-        runtime = Path(__file__).resolve().parent / 'persona-runtime' / 'node.exe'
-        argv = harness_command(executable, runtime) + ['--profile', profile]
-        if Path(argv[0]) != runtime:
-            env['ELECTRON_RUN_AS_NODE'] = '1'
+        argv.extend(['--profile', profile])
         if not (self.home / 'profiles' / profile / 'package.json').is_file():
             argv.extend(['--from-default-profile', 'acp'])
-        argv.extend(['--patch', str(patch)])
-        process = subprocess.Popen(argv, cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, encoding='utf-8', errors='replace',
-                                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-        self.client = AcpClient(process, self.stopping, self.on_event, self.permissions)
+        # Catalog discovery and conversations may initialize concurrently.
+        patch = tempfile.NamedTemporaryFile(dir=self.state, suffix='.json', mode='w', encoding='utf-8', delete=False)
         try:
+            with patch:
+                json.dump(rows, patch, ensure_ascii=False)
+            argv.extend(['--patch', patch.name])
+            process = subprocess.Popen(argv, cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, encoding='utf-8', errors='replace',
+                                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            self.client = AcpClient(process, self.stopping, self.on_event, self.permissions)
             initialized = self.client.call('initialize', {'protocolVersion': 1, 'clientCapabilities': {},
                                                           'clientInfo': {'name': 'WeBridge', 'version': '1.0'}})
             self.client.inline_images = (initialized.get('agentCapabilities', {}).get('promptCapabilities', {})
@@ -488,6 +545,8 @@ class Harness:
         except BaseException:
             self.close()
             raise
+        finally:
+            Path(patch.name).unlink(missing_ok=True)
         self.signature = signature
         self.on_event('engine', message='DeepSeek Harness 已连接', workspace=workspace)
         return workspace, stamp
@@ -508,23 +567,26 @@ class Harness:
         return options
 
     def catalog(self, settings, system, selected=''):
-        workspace, _ = self.ensure(settings, system)
+        # A saved selection may have disappeared. Start from the current DSH
+        # default so the user can still refresh and choose a replacement.
+        workspace, _ = self.ensure(dict(settings, modelChoice=''), system)
         session = self.client.call('session/new', {'cwd': workspace, 'mcpServers': []})
         identifier = session['sessionId']
         try:
             options = session.get('configOptions', [])
-            if selected:
+            missing = selected and not any(row['id'] == selected for row in choices(config_option(options, 'model')))
+            if selected and not missing:
                 options = self.select_config(identifier, options, selected)
             model = config_option(options, 'model')
             reasoning = config_option(options, 'reasoning_effort', 'thought_level')
-            models = choices(model)
-            labels = {'deepseek-account': 'DSH 账号', 'deepseek-official': 'API Key'}
-            for item in models:
-                provider, _ = selected_model(item['id'])
-                if provider in labels:
-                    item['name'] += ' · ' + labels[provider]
-            return {'models': models, 'reasoning': choices(reasoning),
-                    'currentModel': model.get('currentValue', ''), 'currentReasoning': reasoning.get('currentValue', '')}
+            current = model.get('currentValue', '')
+            result = {'models': model_choices(model), 'currentModel': current,
+                      'reasoning': [r for r in choices(reasoning) if r['id']] if not missing else [],
+                      'currentReasoning': self.default_effort(selected_model(current), reasoning)
+                                          or reasoning.get('currentValue', '')}
+            if missing:
+                result.update(message='DSH 已不再提供所选模型，请重新选择。', currentReasoning='')
+            return result
         finally:
             self.client.call('session/close', {'sessionId': identifier})
 
@@ -582,10 +644,11 @@ class Harness:
                               message='DeepSeek Harness 的原会话已失效，本轮用此聊天的历史建立新会话。')
             if identifier != saved:
                 remember(stamp, identifier)
-            configured = self.provider, self.configured_model(settings)
+            configured = self.configured_route(settings)
             requested = model or next((option['id'] for option in choices(config_option(options, 'model'))
                                        if selected_model(option['id']) == configured), '')
-            vision = self.vision_model(options, model) if any(images.values()) and not self.client.inline_images else ''
+            vision = (self.vision_model(options, model) if configured[0] == self.provider
+                      and any(images.values()) and not self.client.inline_images else '')
             if vision:
                 self.client.call('session/close', {'sessionId': identifier})
                 self.loaded.pop(identifier, None)
@@ -602,7 +665,10 @@ class Harness:
                     self.on_event('log', stage='image', status='vision_unavailable',
                                   message='当前 Harness 账号暂时没有可用的图片输入。')
                 _, options = self.open_session(identifier, workspace, mcp)
-            verified = self.select_config(identifier, options, requested, reasoning)
+            verified = self.select_config(identifier, options, requested)
+            effort = reasoning or self.default_effort(
+                selected_model(requested), config_option(verified, 'reasoning_effort', 'thought_level'))
+            verified = self.select_config(identifier, verified, reasoning=effort)
             self.loaded[identifier] = verified
             effective = config_option(verified, 'reasoning_effort', 'thought_level').get('currentValue')
             if effective and (not saved or vision or verified != options):

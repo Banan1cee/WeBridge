@@ -336,7 +336,9 @@ internal sealed partial class WorkspaceWindow
         }
         catch (Exception)
         {
-            if (manual && !closing) ShowAnnouncementStatus("公告读取失败，请稍后重试。");
+            if (closing) return;
+            if (manual) ShowAnnouncementStatus("公告读取失败，请检查网络后重试。");
+            else Log("启动时未能读取公告，可点击顶部铃铛重试。");
         }
         finally
         {
@@ -470,6 +472,10 @@ internal sealed partial class WorkspaceWindow
 
     private void VerifyReleaseFeatures()
     {
+        // Run under the packaged CLR policy. A test host that forces TLS 1.2 masks a missing .exe.config.
+        var protocols = ServicePointManager.SecurityProtocol;
+        if (protocols != SecurityProtocolType.SystemDefault && (protocols & SecurityProtocolType.Tls12) == 0)
+            throw new InvalidDataException("公告与更新无法使用现代 TLS，请检查安装目录的 WeBridge.exe.config。");
         if (updateButton == null || announcementButton == null ||
             PublishedVersion(Record("tag_name", "v1.0")) != new Version(1, 0, 0, 0) ||
             PublishedVersion(Record("tag_name", "v1.10.0")) <= PublishedVersion(Record("tag_name", "v1.2.0")))

@@ -2,17 +2,19 @@
 
 **把微信接到你选的 AI 引擎。**
 
-[官方网站](https://whalegirl12.github.io/WeBridge/) · [功能演示](https://whalegirl12.github.io/WeBridge/#demo) · [快速上手](https://whalegirl12.github.io/WeBridge/#start)
+[官方网站](https://banan1cee.github.io/WeBridge/) · [功能演示](https://banan1cee.github.io/WeBridge/#demo) · [快速上手](https://banan1cee.github.io/WeBridge/#start)
 
 WeBridge 是 Windows 上的微信桥接程序。它把已接入会话里的消息和附件交给选中的引擎，再把回复和任务成果发回微信。可选引擎包括 DeepSeek Harness、Codex、豆包和 WorkBuddy，每条私聊和每个群聊各自保留引擎会话。
 
+> **WeBridge 已迁回 [Banan1cee/WeBridge](https://github.com/Banan1cee/WeBridge)**。请收藏[新官网](https://banan1cee.github.io/WeBridge/)。后续[版本下载](https://github.com/Banan1cee/WeBridge/releases/latest)、[问题反馈](https://github.com/Banan1cee/WeBridge/issues)和代码贡献都在主仓库。
+
 ## 下载和使用
 
-下载 [WeBridge 1.3.7 正式版（Windows x64）](https://github.com/whalegirl12/WeBridge/releases/tag/v1.3.7)，选择 `WeBridge-1.3.7-Setup-x64.exe`。首次使用可从顶部「使用教程 → 带我设置」开始。
+下载 [WeBridge 1.3.7 正式版（Windows x64）](https://github.com/Banan1cee/WeBridge/releases/tag/v1.3.7)，选择 `WeBridge-1.3.7-Setup-x64.exe`。首次使用可从顶部「使用教程 → 带我设置」开始。
 
 **第三方模型**　先在 DSH 或 Codex 中配置并试用模型，再到 WeBridge「模型与推理」点击「刷新模型与推理」，选中模型并保存。DSH 会标注提供商，Codex 会列出客户端提供的模型，并补充已配置但未列出的自定义默认模型。切换模型后，推理档位会随模型更新。
 
-已安装旧版的用户可继续使用应用左下角的「检查更新」。覆盖安装沿用现有安装目录和会话数据。
+1.3.7 的「检查更新」无法跟随仓库跳转，部分更早版本也会受影响。无需重装同一版本。请到[正式版下载页](https://github.com/Banan1cee/WeBridge/releases/latest)核对版本。需要升级时，先备份数据并退出 WeBridge，再将新版本安装到原目录。
 
 首次打开时请阅读「免责声明与使用风险」。微信自动化存在账号受限或封禁的风险。接入的聊天内容和附件可能交给所选 AI 服务处理。请确认有权处理相关信息，再决定是否使用。确认记录仅保存在当前 Windows 用户的本机目录中。
 

@@ -14,9 +14,10 @@ using System.Windows.Controls;
 
 internal sealed partial class WorkspaceWindow
 {
-    private const string LatestReleaseApi = "https://api.github.com/repos/whalegirl12/WeBridge/releases/latest";
-    private const string ReleasesPage = "https://github.com/whalegirl12/WeBridge/releases";
-    private const string AnnouncementsFeed = "https://raw.githubusercontent.com/whalegirl12/WeBridge/main/announcements.json";
+    private const string ReleaseRepository = "Banan1cee/WeBridge";
+    private const string LatestReleaseApi = "https://api.github.com/repos/" + ReleaseRepository + "/releases/latest";
+    private const string ReleasesPage = "https://github.com/" + ReleaseRepository + "/releases";
+    private const string AnnouncementsFeed = "https://raw.githubusercontent.com/" + ReleaseRepository + "/main/announcements.json";
     private const string SponsorPage = "https://afdian.com/a/Banan1ce";
     private const long MaxInstallerSize = 2L * 1024 * 1024 * 1024;
     private static readonly Version RunningVersion = typeof(WorkspaceWindow).Assembly.GetName().Version;
@@ -138,7 +139,7 @@ internal sealed partial class WorkspaceWindow
         }
         catch (Exception)
         {
-            if (manual && !closing) releaseStatus.Text = "更新检查失败，请稍后重试。";
+            if (manual && !closing) releaseStatus.Text = "更新检查失败，请稍后重试或到官网查看。";
         }
         finally
         {
@@ -280,7 +281,7 @@ internal sealed partial class WorkspaceWindow
         if (string.IsNullOrEmpty(location) || !Uri.TryCreate(uri, location, out next) ||
             next.Scheme != Uri.UriSchemeHttps || !next.IsDefaultPort || next.UserInfo.Length != 0 ||
             (next.Host != "release-assets.githubusercontent.com" && next.Host != "objects.githubusercontent.com" &&
-             (next.Host != "github.com" || !next.AbsolutePath.StartsWith("/whalegirl12/WeBridge/releases/download/", StringComparison.Ordinal))))
+             (next.Host != "github.com" || !next.AbsolutePath.StartsWith("/" + ReleaseRepository + "/releases/download/", StringComparison.Ordinal))))
             throw new InvalidDataException("安装包下载地址无效。");
         return next;
     }
@@ -497,7 +498,7 @@ internal sealed partial class WorkspaceWindow
         if (installer == null || installer.Digest != sampleDigest ||
             FindReleaseInstaller(sample, "v9.9", newer) != null)
             throw new InvalidDataException("更新安装包选择异常。");
-        asset["browser_download_url"] = "https://github.com/whalegirl12/Webrige/releases/download/" + sampleTag + "/" + sampleName;
+        asset["browser_download_url"] = "https://github.com/whalegirl12/WeBridge/releases/download/" + sampleTag + "/" + sampleName;
         if (FindReleaseInstaller(sample, sampleTag, newer) != null)
             throw new InvalidDataException("更新安装包应由当前仓库提供。");
         using (var output = new MemoryStream())

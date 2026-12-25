@@ -10,6 +10,17 @@ a,button,summary{-webkit-tap-highlight-color:transparent;touch-action:manipulati
 .icon{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
 .small{width:15px;height:15px;vertical-align:-1px;margin-left:4px}
 .wrap{width:min(84%,1180px);margin-inline:auto}
+.migration{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:4px 14px;background:var(--green);color:white;font-size:14px;line-height:1.55;padding:10px 16px;text-align:center}
+.migration strong{font-size:12px;border:1px solid #ffffff80;border-radius:6px;padding:1px 7px}
+.migration a,#migration-help a{text-decoration:underline;text-underline-offset:3px;font-weight:600}
+.migration a:focus-visible{outline-color:white}
+#migration-help{scroll-margin-top:24px}
+#migration-help a{color:var(--green)}
+@media(max-width:580px){
+  .migration{display:block;font-size:13px}
+  .migration strong{display:none}
+  .migration>a{display:block;margin-top:4px}
+}
 .sky{position:relative;isolation:isolate;background:#a0f3ff url(bridge.webp) center bottom / 100% 100% no-repeat;height:clamp(660px,51vw,1000px)}
 header,.brand,nav,.github,.actions,.button,.version,.engines .wrap,.engines ul,.engines li,.caption,.footlinks{display:flex;align-items:center}
 header{height:clamp(84px,7vw,104px);position:relative;z-index:2;justify-content:space-between}
@@ -128,7 +139,7 @@ footer p:last-child{text-align:right}
   .sky{height:calc(432px + 48vw);background:linear-gradient(#89edff 0%,#acf6fb 80%)}
   .sky:before{position:absolute;content:"";inset:auto 0 0;height:65vw;background:url(bridge.webp) 92% bottom / auto 100% no-repeat;mask-image:linear-gradient(transparent,#000 28%);z-index:-1}
   .intro{position:relative;text-align:center;inset:auto;transform:none;margin-top:35px}
-  h1{margin:auto;font-size:clamp(61px,13vw,78px)}
+  h1{margin:auto;font-size:clamp(min(15vw,61px),13vw,78px)}
   .tagline{font-size:clamp(24px,5.1vw,32px);margin-top:12px}
   .summary{font-size:clamp(14px,2.8vw,16px);margin:16px auto 0;line-height:1.75}
   .actions,.version{justify-content:center;gap:12px}
@@ -163,7 +174,6 @@ footer p:last-child{text-align:right}
   .summary{max-width:335px;text-wrap:balance}
 }
 @media(max-width:370px){
-  h1{font-size:16.4vw}
   .sky{height:calc(450px + 56vw)}
   .button{padding:0 12px;font-size:14px}
   .choices .icon{display:none}

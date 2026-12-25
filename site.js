@@ -54,9 +54,13 @@ function show(index) {
 choices.forEach((button, i) => button.addEventListener('click', () => show(i)));
 document.querySelector('.secondary').addEventListener('click', () => show(0));
 
+document.querySelector('.migration a[href="#migration-help"]')?.addEventListener('click', () => {
+  document.getElementById('migration-help').open = true;
+});
+
 // Keep the verified static download if the release API is unavailable or packaging changes.
 async function refreshRelease() {
-  const repo = 'whalegirl12/WeBridge';
+  const repo = 'Banan1cee/WeBridge';
   const response = await fetch('https://api.github.com/repos/' + repo + '/releases/latest', {
     credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(6000)
   });
@@ -72,7 +76,7 @@ async function refreshRelease() {
   const release = document.querySelector('[data-release]');
   release.textContent = tag;
   release.href = root + 'tag/' + tag;
-  document.querySelector('[data-size]').textContent = Math.round(installer.size / 1048576) + ' MB';
+  document.querySelector('[data-size]').textContent = Math.round(installer.size / 1048576) + ' MiB';
   const hash = document.querySelector('[data-hash]');
   hash.hidden = !assets.some(file => file.name === 'SHA256SUMS.txt');
   hash.href = url + 'SHA256SUMS.txt';

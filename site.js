@@ -66,7 +66,10 @@ async function refreshRelease() {
   });
   if (!response.ok) return;
   const {tag_name: tag, assets} = await response.json();
-  if (!/^v\d+(\.\d+)+$/.test(tag)) return;
+  if (!/^v\d+(\.\d+)+$/.test(tag) || !Array.isArray(assets)) return;
+  // A cached API response must not replace this page's installer with an older release.
+  const fallback = document.querySelector('[data-release]').textContent.trim();
+  if (tag.localeCompare(fallback, 'en', {numeric: true}) < 0) return;
   const name = 'WeBridge-' + tag.slice(1) + '-Setup-x64.exe';
   const installer = assets.find(file => file.name === name);
   if (!installer?.size) return;

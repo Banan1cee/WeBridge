@@ -1,5 +1,5 @@
 {
-  "id": "webridge-repo-20261225",
-  "title": "WeBridge 已迁回主仓库",
-  "body": "新官网 https://banan1cee.github.io/WeBridge/\n后续下载和反馈请认准 Banan1cee/WeBridge。\n1.3.7 已无法一键更新，无需重装当前版本。下个版本发布后，请从新官网下载安装包，退出 WeBridge 后覆盖安装到原目录。"
+  "id": "webridge-1.3.8-manual-upgrade",
+  "title": "WeBridge 1.3.8 发布｜旧版请手动覆盖一次",
+  "body": "下载 https://banan1cee.github.io/WeBridge/\n1.3.7 及更早版本请等任务完成，停止桥接并退出，备份数据后将 1.3.8 安装到原目录，无需卸载。\n已是 1.3.8 无需重装。今后可在左下角「检查更新」。"
 }

@@ -10,11 +10,13 @@ WeBridge 是 Windows 上的微信桥接程序。它把已接入会话里的消�
 
 ## 下载和使用
 
-下载 [WeBridge 1.3.7 正式版（Windows x64）](https://github.com/Banan1cee/WeBridge/releases/tag/v1.3.7)，选择 `WeBridge-1.3.7-Setup-x64.exe`。首次使用可从顶部「使用教程 → 带我设置」开始。
+下载 [WeBridge 1.3.8 正式版（Windows x64）](https://github.com/Banan1cee/WeBridge/releases/tag/v1.3.8)，选择 `WeBridge-1.3.8-Setup-x64.exe`。首次使用可从顶部「使用教程 → 带我设置」开始。
 
 **第三方模型**　先在 DSH 或 Codex 中配置并试用模型，再到 WeBridge「模型与推理」点击「刷新模型与推理」，选中模型并保存。DSH 会标注提供商，Codex 会列出客户端提供的模型，并补充已配置但未列出的自定义默认模型。切换模型后，推理档位会随模型更新。
 
-1.3.7 的「检查更新」无法跟随仓库跳转，部分更早版本也会受影响。无需重装同一版本。请到[正式版下载页](https://github.com/Banan1cee/WeBridge/releases/latest)核对版本。需要升级时，先备份数据并退出 WeBridge，再将新版本安装到原目录。
+> **从 1.3.7 及更早版本升级，请手动覆盖安装一次。** 旧版可能无法检查更新或收到公告。请先在「数据目录」确认位置，等当前任务完成，停止桥接并完全退出 WeBridge。备份数据后运行 [1.3.8 安装包](https://github.com/Banan1cee/WeBridge/releases/download/v1.3.8/WeBridge-1.3.8-Setup-x64.exe)，选择原安装目录，无需卸载。
+>
+> 1.3.8 修复了仓库迁移后的更新地址和部分电脑无法连接公告服务的问题。已安装 1.3.8 的用户无需重复操作。以后可使用左下角「检查更新」，点击顶部铃铛可回看公告。
 
 首次打开时请阅读「免责声明与使用风险」。微信自动化存在账号受限或封禁的风险。接入的聊天内容和附件可能交给所选 AI 服务处理。请确认有权处理相关信息，再决定是否使用。确认记录仅保存在当前 Windows 用户的本机目录中。
 

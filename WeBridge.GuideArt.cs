@@ -221,15 +221,16 @@ internal sealed partial class WorkspaceWindow
             },reply.Length == 0 ? 0 : 1);
     }
 
-    private UIElement ChatExample(string engine, bool group, bool at)
+    private UIElement ChatExample(string engine, bool group, bool at, bool custom=false)
     {
 
         return Example(group ? "群聊回复" : "好友私聊",new[] { "触发方式","聊天权限","以后调整" },
             new[] { at ? "请用微信的 @ 功能选中小号。主人在群里发言，也只使用这个群的权限。" :
+                    group && custom ? "使用全局回复规则。接入后可以为这个群和每位群友单独设置插话概率。" :
                     group ? "现在选了「收到消息就回复」。即使没有 @，也可能触发回复。" : "好友不用 @。每条私聊和每个群各自保存对话。",
                 engine == "workbuddy" ? "选择助手模式，WeBridge 可读取授权文档并回传。WorkBuddy 需支持仅问答或快速问答，图片只提取文字。" :
                     "助手模式默认开启处理附件。群里的主人和其他成员一样，只能用本群获准的工具。",
-                "需要检索资料时，在已接入里单独授权一个文件夹。随时可切回聊天模式或暂停回复。" },
+                "点「已接入」中的聊天名或「设置」修改规则和权限。用「暂停」临时停止回复。" },
             delegate(int tab) {
                 string chat = group ? "周末小队" : "小林";
                 if (tab == 0) return ExampleWindow("电脑微信   /   " + chat,Column(
@@ -241,8 +242,8 @@ internal sealed partial class WorkspaceWindow
                     Label("助手模式 · Agent",13,true),Gap(10),
                     Label("☑  处理附件 · 读取与回传",13)));
                 return ExampleWindow("WeBridge   /   微信桥接",Column(Label("已接入",15,true),Gap(10),
-                    Sketch(Column(Label(chat,14,true),Gap(5),HelpText(at ? "被 @ 时回复" : "收到消息就回复"),
-                        Gap(10),Label("设置资料库     暂停     记录",12,true,"#0F665C")),"#FBFDFC",true)));
+                    Sketch(Column(Label(chat,14,true),Gap(5),HelpText(!group ? "私聊 · 自动回复" : at ? "被 @ 时回复" : custom ? "使用群聊规则" : "收到消息就回复"),
+                        Gap(10),Label("暂停     记录     设置",12,true,"#0F665C")),"#FBFDFC",true)));
             });
     }
 }

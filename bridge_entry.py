@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT))
 from attachments import fingerprint, make_directory
 from delivery_status import DISCOVERY, NOTES
 from conversation import group_mentions_only, routes, settings_at, option
+import group_behavior as groups
 from media_features import asr_runtime, section, sticker_enabled
 from wechat_accounts import account_directory
 sys.path[:0] = [str(ROOT / 'bridge'), str(ROOT / 'examples')]
@@ -322,7 +323,9 @@ class WeBridge(BridgeRuntime):
         route_probe = False
         kind = self.attachment_kind(msg)
         quote = None
+        quoted_id = ''
         allowed = rule and rule.get('enabled', True) and (not rule.get('sender') or rule['sender'] == sender)
+        smart = allowed and groups.smart(chat, rule)
         if pat_event:
             names = self._pat_self_names(chat)
             if (not self._pat_feature_on() or not targets_self(pat_event, names)
@@ -380,6 +383,8 @@ class WeBridge(BridgeRuntime):
         elif msg.get('type') != '文本':
             parsed = parse_quote_content(content, include_file=True)
             quote = parsed[:4] if parsed else None
+            if smart and quote:
+                quoted_id = groups.quote_sender(content)
             if parsed and parsed[4] is not None:
                 kind = 'file'
                 content = '（引用了文件）' + quote[2]
@@ -392,6 +397,9 @@ class WeBridge(BridgeRuntime):
             return
         addressed_text = quote[2] if quote else content
         names = self._pat_self_names(chat) if group and ('@' in addressed_text or '＠' in addressed_text) else []
+        if smart:
+            names = bridge.mention.build_names(names, groups.aliases(settings, rule),
+                                               groups.mapping(settings.get('persona')).get('name'))
         mention = bool(group and not pat_event and bridge.mention_meta.group_addressed(
             self.db, chat, msg, addressed_text, self.self_identity_ids(), lambda: names))
         address_name = max((n for n in names if n and addressed_text[1:].casefold().startswith(n.casefold())),
@@ -441,6 +449,15 @@ class WeBridge(BridgeRuntime):
                    'chat_title': self.display_name(chat),
                    'created_at': msg.get('create_time'),
                    'msg_id': '%s:%s:%s' % (chat, msg.get('shard') or '', msg['local_id'])}
+        if smart:
+            own_ids = self.self_identity_ids()
+            if quote:
+                payload.update(reply_text=addressed_text, reply_to_bot=bool(quoted_id and quoted_id in own_ids),
+                               addressed_elsewhere=bool(quoted_id and quoted_id not in own_ids))
+            if '@' in addressed_text or '＠' in addressed_text:
+                parsed_names = bridge.mention.analyze(addressed_text, names, payload['chat_title'])
+                payload['mentioned_names'] = parsed_names['mentioned_names']
+            payload['self_names'] = [name for name in names if name not in own_ids][:30]
         if not allowed and (group or chat != sender or chat not in {
                 ((settings.get('approvalContacts') or {}).get(self.db.wxid) or {}).get('id'),
                 (settings.get('approvalContact') or {}).get('id')}):
@@ -466,13 +483,42 @@ class WeBridge(BridgeRuntime):
                 selected = account_directory(settings_at(SETTINGS))
                 items = visible_sessions(self.db, selected)
                 if self.db.account == selected:
+                    self.roster_groups = (selected, {item['wxid'] for item in items
+                                                     if isinstance(item.get('wxid'), str) and item['wxid'].endswith('@chatroom')})
                     data = {'account': self.db.wxid, 'account_dir': selected, 'source': 'sessions', 'items': items}
                     base = self.bot_url.rsplit('/webhook', 1)[0]
                     bridge.LOCAL_HTTP.post(base + '/api/wechat/contacts/sync', json=data, timeout=15,
                                            headers={'x-bot-token': self.token, 'x-whale-bridge': '1'})
             except Exception as error:
                 print('WEBRIDGE: 会话列表读取失败（' + type(error).__name__ + '）', flush=True)
-            time.sleep(15)
+            for _ in range(5):
+                time.sleep(3)
+                try:
+                    self.sync_requested_roster()
+                except Exception as error:
+                    bridge.log_throttled('group-roster', '群名单暂时不可用：' + type(error).__name__, ttl=60)
+
+    def sync_requested_roster(self):
+        """Local contact metadata only. A roster is read on demand, never via UIA."""
+        from runtime_kernel_api import KernelApi
+        api = KernelApi(bridge.LOCAL_HTTP, self.bot_url.rsplit('/webhook', 1)[0], self.token)
+        identity = {'account': self.db.wxid, 'account_dir': self.db.account}
+        chat = api.post('/api/wechat/members/poll', json=identity, timeout=3).get('chat')
+        if not chat or not chat.endswith('@chatroom'):
+            return
+        settings = settings_at(SETTINGS)
+        roster_account, visible = getattr(self, 'roster_groups', ('', set()))
+        if self.db.account != account_directory(settings) or (
+                chat not in routes(settings, self.db.wxid) and not (roster_account == self.db.account and chat in visible)):
+            return
+        own = self.self_identity_ids()
+        items = []
+        for m in self.db.get_group_members(chat) or []:
+            uid = m.get('username')
+            if uid and uid not in own:
+                items.append({'id': uid, 'name': m.get('remark') or m.get('nick_name') or uid})
+        if self.db.account == identity['account_dir'] and self.db.wxid == identity['account']:
+            api.post('/api/wechat/members/result', json=dict(identity, chat=chat, items=items[:2000]), timeout=5)
 
     def sticker_test_loop(self):
         pass

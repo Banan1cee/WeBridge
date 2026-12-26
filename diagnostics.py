@@ -28,7 +28,7 @@ from wechat_accounts import account_directory
 REQUIRED_MODULES = ('sqlite3', 'ssl', 'PIL', 'psutil', 'uiautomation', 'win32gui', 'winsdk.windows.media.ocr', 'wechatauto')
 RUNTIME_FILES = ('python/python.exe', 'python/python312.dll', 'python/python312.zip',
                  'persona-runtime/node.exe', 'persona-runtime/persona.cjs', 'bridge_entry.py',
-                 'harness_permissions.mjs', 'harness_models.cjs', 'libraries/pypdf-7.2.0-py3-none-any.whl', 'voice/WeBridgeVoice.exe')
+                 'harness_permissions.mjs', 'harness_models.cjs','group_behavior.py', 'computer_tasks.py', 'libraries/pypdf-7.2.0-py3-none-any.whl', 'voice/WeBridgeVoice.exe')
 LOG_LIMIT = 4 * 1024 * 1024
 
 

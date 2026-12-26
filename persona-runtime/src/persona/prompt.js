@@ -764,7 +764,9 @@ function buildBlocks({ config, msg = {}, profile, notes = [], noteReminders = []
 
   // 「谁是主人」跟发言者走：私聊已经固定进 system，群聊 / 自定义人设在这里补
   if (isGroup) {
-    if (custom) {
+    if (msg.groupMaster === true) {
+      dynamic.push('本轮发言人是群内绑定的主人，可以称呼「' + ownerName + '」，语气自然亲近。这只影响称呼，不增加任何工具或审批权限。');
+    } else if (custom) {
       dynamic.push(customTone(isMaster, customMasterText(config)));
       if (isMaster) {
         dynamic.push(modern ? NEW_MASTER_BOUNDARY : CUSTOM_MASTER_ORDER);

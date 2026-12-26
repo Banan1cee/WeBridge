@@ -47,7 +47,7 @@ try {
     $cscRoot = Split-Path $compiler -Parent
     $refs = @('WPF\PresentationCore.dll','WPF\PresentationFramework.dll','WPF\WindowsBase.dll','System.Xaml.dll') |
         ForEach-Object { '/reference:' + (Join-Path $cscRoot $_) }
-    & $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll @refs "/resource:使用手册.md,WeBridge.UserGuide" /win32icon:WeBridge.ico "/out:$program" WeBridge.cs WeBridge.Settings.cs WeBridge.Diagnostics.cs WeBridge.Release.cs WeBridge.Appearance.cs WeBridge.Help.cs WeBridge.Guide.cs WeBridge.GuideArt.cs
+    & $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll @refs "/resource:使用手册.md,WeBridge.UserGuide" /win32icon:WeBridge.ico "/out:$program" WeBridge.cs WeBridge.Settings.cs WeBridge.Diagnostics.cs WeBridge.Release.cs WeBridge.Appearance.cs WeBridge.Help.cs WeBridge.Guide.cs WeBridge.GuideArt.cs WeBridge.Groups.cs WeBridge.ChatPanel.cs
     if ($LASTEXITCODE -ne 0) { throw 'Could not compile WeBridge.exe.' }
     $bridgeSource = Join-Path $sourceRoot 'transport-source'
     foreach ($folder in @('bridge','examples')) {
@@ -56,7 +56,7 @@ try {
         Get-ChildItem -LiteralPath (Join-Path $bridgeSource $folder) -File |
             Where-Object Name -ne 'visual_reply.py' | Copy-Item -Destination $targetFolder
     }
-    foreach ($filename in @('webridge.py','bridge_entry.py','acp_client.py','codex_client.py','conversation.py','delivery_status.py','media_features.py','harness_permissions.mjs','harness_models.cjs',
+    foreach ($filename in @('webridge.py','bridge_entry.py','acp_client.py','codex_client.py','conversation.py','delivery_status.py','media_features.py','harness_permissions.mjs','harness_models.cjs','group_behavior.py','computer_tasks.py',
         'engines.py','desktop_client.py','scoped_agent.py','attachments.py','file_requests.py','wechat_tools.py','wechat_accounts.py','diagnostics.py','persona_engine.py','document_ops.py','image_ocr.py','reply_format.py','Theme.xaml','WeBridge.ico','WeBridge.exe.config')) {
         Copy-Item -LiteralPath $filename -Destination $stageRoot
     }

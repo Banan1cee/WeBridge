@@ -25,7 +25,11 @@ internal sealed partial class WorkspaceWindow
         { "#123330", "#172328" }, { "#24554F", "#2A4543" }, { "#214640", "#22373A" },
         { "#426865", "#466166" }, { "#355B55", "#354D51" },
         { "#126D4D", "#83DAB1" }, { "#BA343B", "#FF858A" }, { "#9C4542", "#FFA3A0" },
-        { "#A9BCB7", "#586970" }
+        { "#A9BCB7", "#586970" }, { "#617080", "#A7B9CB" }, { "#0A8273","#6AE5CB" },
+        { "#E8EFEE", "#151F29" }, { "#A56712", "#F7CA7C" }, { "#FFF1D7","#493823" },
+        { "#5067B3","#ABBFFB" }, { "#EAF0FF","#293953" }, { "#94A0B1", "#889AA9" },
+        { "#F3F6F7","#131E28" }, { "#ECF3F7","#182431" },
+        { "#D7F3E8","#1F4138" }, { "#285A55","#24544E" }
     };
     private static readonly Dictionary<string, string> ThemeResources = new Dictionary<string, string>
     {
@@ -58,14 +62,14 @@ internal sealed partial class WorkspaceWindow
     {
         var alpha = (byte)(Glass && acrylic ? 174 : 255);
         canvasTint.GradientStops.Clear();
-        canvasTint.GradientStops.Add(new GradientStop(darkTheme ? Color.FromArgb(alpha, 18, 38, 43) : Color.FromArgb(alpha, 216, 240, 234), 0));
-        canvasTint.GradientStops.Add(new GradientStop(darkTheme ? Color.FromArgb(alpha, 17, 26, 33) : Color.FromArgb(alpha, 242, 246, 249), .55));
-        canvasTint.GradientStops.Add(new GradientStop(darkTheme ? Color.FromArgb(alpha, 27, 37, 56) : Color.FromArgb(alpha, 223, 232, 248), 1));
+        canvasTint.GradientStops.Add(new GradientStop(darkTheme ? Color.FromArgb(alpha, 20, 39, 45) : Color.FromArgb(alpha, 232, 246, 243), 0));
+        canvasTint.GradientStops.Add(new GradientStop(darkTheme ? Color.FromArgb(alpha, 16, 24, 34) : Color.FromArgb(alpha, 245, 247, 250), .52));
+        canvasTint.GradientStops.Add(new GradientStop(darkTheme ? Color.FromArgb(alpha, 22, 30, 46) : Color.FromArgb(alpha, 236, 241, 250), 1));
         panelTint.Color = ThemeColor("#FFFFFF");
-        panelTint.Opacity = Glass ? (darkTheme ? .83 : .78) : 1;
+        panelTint.Opacity = Glass ? (darkTheme ? .88 : .94) : 1;
         chromeTint.Color = ThemeColor("#F9FCFA");
         chromeTint.Opacity = Glass ? .72 : 1;
-        panelLine.Color = darkTheme ? Color.FromArgb(32, 182, 231, 230) : Color.FromArgb(210, 255, 255, 255);
+        panelLine.Color = darkTheme ? Color.FromArgb(29, 182, 231, 230) : Color.FromArgb(135, 205, 220, 223);
     }
 
     private void EnterPage(UIElement body)
@@ -146,7 +150,7 @@ internal sealed partial class WorkspaceWindow
         RefreshGlass();
         foreach (var item in appearanceBrushes) item.Value.Color = ThemeColor(item.Key);
         foreach (var item in ThemeResources) Resources[item.Key] = new SolidColorBrush(ThemeColor(item.Value));
-        Resources["Accent"] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(dark ? "#1B7568" : "#0F665C"));
+        Resources["Accent"] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(dark ? "#157A6E" : "#087C6F"));
         if (themeButton != null) UpdateThemeButton();
         ApplyTitleBarTheme();
     }

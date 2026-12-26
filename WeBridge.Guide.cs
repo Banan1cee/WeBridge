@@ -389,12 +389,12 @@ internal sealed partial class WorkspaceWindow
         Field(form,"选择聊天",contactPicker);
         form.Children.Add(GuideSelectionLabel());
         form.Children.Add(GroupNameHint(contactPicker));
-        var mode = new ComboBox { ItemsSource = new[] { "被 @ 时回复", "收到消息就回复" }, SelectedIndex = 0 };
+        var mode = new ComboBox { ItemsSource = GroupModes, SelectedIndex = 0 };
         var groupForm = Column();
         Field(groupForm,"群聊回复方式",mode);
         form.Children.Add(groupForm);
         var options = Record("capability","chat");
-        var capabilities = CapabilityOptions(options,false);
+        var capabilities = CapabilityOptions(options);
         var description = HelpText("");
         var error = Label("",12,false,"#9C4542");
         var preview = new Border();
@@ -403,7 +403,7 @@ internal sealed partial class WorkspaceWindow
             if (!GuideRunning || !HasOwnerChat() || id.Length == 0 || Text(settings,"engine") != engine) return;
             var selected = contacts.FirstOrDefault(r => Text(r,"wxid") == id);
             if (selected == null || !GuideCandidate(selected)) return;
-            error.Text = AddChatRoute(account,id,Text(options,"capability"),mode.SelectedIndex == 0);
+            error.Text = AddChatRoute(account,id,Text(options,"capability"),mode.SelectedIndex);
             if (error.Text.Length != 0) return;
             lastGuideChat = id;
             GuideTo(GuideStep.Finish);
@@ -415,6 +415,7 @@ internal sealed partial class WorkspaceWindow
             groupForm.Visibility = group ? Visibility.Visible : Visibility.Collapsed;
             description.Text = !group ? "好友发来新消息就会回复。普通私聊没有主人权限。" :
                 at ? "推荐先用 @。群里其他人闲聊时，它不会主动接话。" :
+                mode.SelectedIndex == 2 ? "接入后点「微信桥接 → 已接入 → 设置」，可以调整主人回复、连续接话和每个人的插话概率。" :
                      "群里每条来信都可能触发回复，消息多时容易打扰群友。";
             var selected = contacts.FirstOrDefault(c => Text(c,"wxid") == id);
             bool rename = NeedsGroupName(id,Text(selected,"name"));
@@ -423,7 +424,7 @@ internal sealed partial class WorkspaceWindow
                 delegate(int tab) { return ExampleWindow("电脑微信   /   群设置",Column(
                     Label("群聊   →   右上角「…」",14,true),Gap(14),Sketch(Label("群聊名称",14,true),"#E2F2EB",tab == 0),
                     Gap(8),Sketch(Label(tab == 0 ? "群聊" : "周末小队",14,true),"#FBFDFC",tab == 1))); })
-                : ChatExample(engine,group,at);
+                : ChatExample(engine,group,at,mode.SelectedIndex==2);
             bool exists = AccountRoutes().Any(r => Text(r,"id") == id);
             error.Text = exists ? "已经接入。请到「微信桥接 → 已接入」修改权限或恢复。" : "";
             add.IsEnabled = id.Length != 0 && !exists;
@@ -455,7 +456,7 @@ internal sealed partial class WorkspaceWindow
             QuickStep("3","当前人设",nickname == style ? nickname : nickname + "  ·  " + style));
         if (last != null)
             list.Children.Add(Column(Gap(14),QuickStep("4", "刚接入的聊天",Text(last,"name") +
-                (Text(last,"mode") == "at" ? "  ·  被 @ 时回复" : "  ·  收到消息就回复"))));
+                "  ·  " + GroupModes[GroupModeIndex(last)])));
         list.Children.Add(Gap(18));
         var actions = Flow(Action("完成引导",delegate { Navigate("home"); },"AccentAction"));
         actions.Children.Add(Action("再加一个聊天",delegate { GuideTo(GuideStep.Chat); }));

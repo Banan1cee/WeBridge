@@ -1969,8 +1969,12 @@ class Verification(unittest.TestCase):
         self.assertFalse(self.harness.turns)
 
     def test_a_confirmed_file_cannot_turn_a_later_engine_failure_into_a_delivery_error(self):
-        turn = self.store.add(self.account, 'private-1', 'local-1', 'user', 'test', delay=0)
-        row = self.store.next(self.account)
+        # This test is its own worker. Claim the synthetic turn before the
+        # concurrent service worker can take it, just as process_turn does.
+        with self.service.turn_lock:
+            turn = self.store.add(self.account, 'private-1', 'local-1', 'user', 'test', delay=0)
+            row = self.store.next(self.account)
+        self.assertEqual(row['id'], turn)
         self.store.send_action(turn, self.account, 'private-1', 'test-file', 'file')
         job = self.store.take_delivery(self.account, lambda _: True)
         self.store.ack(self.account, job['id'], 'sent')

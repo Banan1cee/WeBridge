@@ -72,13 +72,8 @@ internal sealed partial class WorkspaceWindow
         modelStatus = Label("", 12, false, "#52686B");
         modelFieldLabel = Label("模型", 13, true);
         reasoningFieldLabel = Label("推理程度", 13, true);
-        panel.Children.Add(modelFieldLabel);
-        panel.Children.Add(Gap(4));
-        panel.Children.Add(modelPicker);
-        panel.Children.Add(Gap(12));
-        panel.Children.Add(reasoningFieldLabel);
-        panel.Children.Add(Gap(4));
-        panel.Children.Add(reasoningPicker);
+        panel.Children.Add(Pair(Column(modelFieldLabel,Gap(5),modelPicker),
+                                Column(reasoningFieldLabel,Gap(5),reasoningPicker),1.7));
         panel.Children.Add(Gap(12));
         panel.Children.Add(Row(Action("刷新模型与推理", delegate { LoadModels(Selected(modelPicker), true); }), modelStatus));
         panel.Children.Add(Gap(14));
@@ -396,17 +391,14 @@ internal sealed partial class WorkspaceWindow
         asrProvider.Items.Add(Choice("auto", "按接口地址自动匹配"));
         asrProvider.Items.Add(Choice("custom", "自定义接口（百炼格式）"));
         Pick(asrProvider, Text(recognition, "provider", "deepseek"));
-        Field(asr, "识别服务商", asrProvider);
         var asrKey = new PasswordBox { ToolTip = "留空保留已保存的密钥", MinHeight = 33 };
-        Field(asr, "识别专用 API Key", asrKey);
+        asr.Children.Add(Fields("识别服务商",asrProvider,"识别专用 API Key",asrKey));
         var asrUrl = Editor(Text(recognition, "baseUrl"), false);
         var asrModel = Editor(Text(recognition, "model"), false);
         var timeout = Editor(Convert.ToString(Value(recognition, "timeout") ?? 70), false);
         var maximum = Editor(Convert.ToString(Value(recognition, "maxSeconds") ?? 60), false);
-        Field(asr, "识别接口地址（自动或自定义时使用）", asrUrl);
-        Field(asr, "识别模型（留空用预设）", asrModel);
-        Field(asr, "识别超时（秒）", timeout);
-        Field(asr, "语音时长上限（秒）", maximum);
+        asr.Children.Add(Fields("识别接口地址（自动或自定义）",asrUrl,"识别模型（留空用预设）",asrModel));
+        asr.Children.Add(Fields("识别超时（秒）",timeout,"语音时长上限（秒）",maximum));
         var readStatus = Label("", 12, false, "#52686B");
         asr.Children.Add(Row(Action("保存识别设置", delegate
         {
@@ -436,16 +428,16 @@ internal sealed partial class WorkspaceWindow
         var groupChat = Toggle("群聊", Preference(reply, "Groups", true));
         speech.Children.Add(Row(enabled, privateChat, groupChat));
         var chance = Editor(Convert.ToString(Value(reply, "Probability") ?? 0), false);
-        Field(speech, "自动语音概率（0–100，明确要求语音时也会发送）", chance);
+        speech.Children.Add(Gap(9));
         var provider = new ComboBox();
         provider.Items.Add(Choice("deepseek", "DeepSeek")); provider.Items.Add(Choice("breezeblue", "BreezeBlue"));
         provider.Items.Add(Choice("minimax", "MiniMax")); provider.Items.Add(Choice("siliconflow", "硅基流动"));
         Pick(provider, Text(reply, "Provider", "deepseek"));
-        Field(speech, "合成服务商", provider);
+        chance.ToolTip="明确要求语音时也会发送";
+        speech.Children.Add(Fields("合成服务商",provider,"自动语音概率（0–100%）",chance));
         voiceModelPicker = new ComboBox { IsEditable = true };
         voiceTonePicker = new ComboBox { IsEditable = true };
-        Field(speech, "语音模型", voiceModelPicker);
-        Field(speech, "音色", voiceTonePicker);
+        speech.Children.Add(Fields("语音模型",voiceModelPicker,"音色",voiceTonePicker));
         Action updateProvider = delegate
         {
             string id = Selected(provider);
@@ -531,18 +523,17 @@ internal sealed partial class WorkspaceWindow
         controls.Children.Add(collect);
         controls.Children.Add(Gap(8));
         var chance = Editor(Convert.ToString(Value(preferences, "chance") ?? 15), false);
-        Field(controls, "自动发送概率（0–100）", chance);
         var category = new ComboBox();
         category.Items.Add(Choice("", "所有分类"));
         foreach (string name in folders) category.Items.Add(Choice(name, name));
         Pick(category, Text(preferences, "category"));
-        Field(controls, "发送分类", category);
-        controls.Children.Add(Action("保存发送设置", delegate
+        controls.Children.Add(Fields("自动发送概率（0–100%）",chance,"发送分类",category));
+        controls.Children.Add(Row(Action("保存发送设置", delegate
         {
             settings["stickers"] = Record("enabled", enabled.IsChecked == true, "private", direct.IsChecked == true, "groups", groups.IsChecked == true,
                 "collect", collect.IsChecked == true, "chance", Percent(chance), "category", Selected(category));
             if (Save()) Log("表情包发送设置已保存。");
-        }, "AccentAction"));
+        }, "AccentAction")));
         page.Children.Add(Card(controls));
 
         var library = Column(Label("表情包库", 17, true), Gap(9));

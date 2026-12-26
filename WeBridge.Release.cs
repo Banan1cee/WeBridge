@@ -44,9 +44,9 @@ internal sealed partial class WorkspaceWindow
         foreach (var button in new[] { updateButton, sponsor })
         {
             button.FontSize = 12;
-            button.MinHeight = 28;
-            button.Padding = new Thickness(7, 3, 7, 3);
-            button.Margin = new Thickness(0, 0, 5, 0);
+            button.MinHeight = 31;
+            button.Padding = new Thickness(11, 4, 11, 4);
+            button.Margin = new Thickness(0, 0, 7, 0);
             button.Foreground = Brush("#EEF8F4");
             button.Background = Brush("#214640");
             button.BorderBrush = Brush("#426865");
@@ -54,6 +54,7 @@ internal sealed partial class WorkspaceWindow
         sponsor.Margin = new Thickness(0);
         sponsor.ToolTip = "在浏览器打开爱发电赞助页面";
         var buttons = Row(updateButton, sponsor);
+        buttons.HorizontalAlignment=HorizontalAlignment.Center;
         releaseStatus = Label("", 11, false, "#C2DED4");
         releaseStatus.Margin = new Thickness(0, 0, 0, 4);
         System.Windows.Automation.AutomationProperties.SetLiveSetting(

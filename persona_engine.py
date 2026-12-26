@@ -7,11 +7,22 @@ import subprocess
 ROOT = Path(__file__).resolve().parent
 
 
-def compose(settings, state, row, owner, count, group_title=''):
+def compose(settings, state, row, owner, count, group_title='', group_context=None):
     config = settings.get('persona') or {}
     message = {'text': row['text'], 'senderName': row['sender'],
                'chatType': 'group' if row['chat'].endswith('@chatroom') else 'private',
                'isMaster': owner, 'chatTitle': group_title}
+    if group_context and message['chatType'] == 'group':
+        # This relationship affects speech only. Never set the private owner bit.
+        message.update(groupMaster=bool(group_context.get('relationship')),
+                       groupParticipants=group_context.get('members', []),
+                       mentionedNames=group_context.get('mentions', []),
+                       addressedToBot=group_context.get('reason') in ('at', 'quote', 'after_at', 'nickname'))
+        if group_context.get('avgLength'):
+            style = f"这个群最近每句约 {group_context['avgLength']} 个字。"
+            if group_context.get('expressions'):
+                style += '常用语有' + '、'.join(group_context['expressions']) + '。'
+            message['groupStyleText'] = style
     payload = {'persona': config, 'state': str(state), 'message': message, 'count': count}
     program = ROOT / 'persona-runtime' / 'node.exe'
     if not program.is_file():

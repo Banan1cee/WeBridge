@@ -27,7 +27,7 @@
   </svg>
   <aside class="migration" aria-label="项目公告">
     <strong>公告</strong>
-    <span><b>WeBridge 1.3.8 已发布</b>，旧版用户请手动覆盖安装一次。</span>
+    <span><b>WeBridge 1.4.0 已发布</b>，可按群和成员设置回复概率。</span>
     <a href="#migration-help">查看升级步骤</a>
   </aside>
   <div class="sky">
@@ -54,10 +54,10 @@
       <p class="tagline">在微信里，调用电脑上的 AI</p>
       <p class="summary">发条消息，传张图，或丢一份文档。<br>WeBridge 把任务交给你选的 AI，再把结果发回微信。</p>
       <div class="actions">
-        <a class="button primary" data-download href="https://github.com/Banan1cee/WeBridge/releases/download/v1.3.8/WeBridge-1.3.8-Setup-x64.exe"><svg class="icon"><use href="#windows"/></svg>下载 Windows 版</a>
+        <a class="button primary" data-download href="https://github.com/Banan1cee/WeBridge/releases/download/v1.4.0/WeBridge-1.4.0-Setup-x64.exe"><svg class="icon"><use href="#windows"/></svg>下载 Windows 版</a>
         <a class="button secondary" href="#demo"><svg class="icon"><use href="#play"/></svg>查看演示</a>
       </div>
-      <div class="version"><a data-release href="https://github.com/Banan1cee/WeBridge/releases/tag/v1.3.8">v1.3.8</a><span>Windows x64</span><span data-size>210 MiB</span><a data-hash href="https://github.com/Banan1cee/WeBridge/releases/download/v1.3.8/SHA256SUMS.txt">SHA256</a></div>
+      <div class="version"><a data-release href="https://github.com/Banan1cee/WeBridge/releases/tag/v1.4.0">v1.4.0</a><span>Windows x64</span><span data-size>210 MiB</span><a data-hash href="https://github.com/Banan1cee/WeBridge/releases/download/v1.4.0/SHA256SUMS.txt">SHA256</a></div>
     </div>
   </div>
   <main>
@@ -79,7 +79,7 @@
         <div class="choices" role="group" aria-label="选择对话示例">
           <button aria-pressed="true" aria-controls="chat"><svg class="icon"><use href="#doc"/></svg><span>处理文档<small>发来 PDF，选出需要的页面再传回。</small></span></button>
           <button aria-pressed="false" aria-controls="chat"><svg class="icon"><use href="#scan"/></svg><span>图片识字<small>用 Windows OCR 提取图片中的文字。</small></span></button>
-          <button aria-pressed="false" aria-controls="chat"><svg class="icon"><use href="#talk"/></svg><span>群聊问答<small>被 @ 时再回复，群聊与私聊分开记。</small></span></button>
+          <button aria-pressed="false" aria-controls="chat"><svg class="icon"><use href="#talk"/></svg><span>群聊问答<small>按群和成员调整回复概率，支持连续追问。</small></span></button>
         </div>
       </div>
       <div class="preview">
@@ -100,7 +100,7 @@
         <ol>
           <li><h3>登录桌面客户端</h3><p>在 Windows 电脑上安装 WeBridge，登录桌面微信和你想用的 AI 客户端。桥接期间请保持电脑唤醒。</p></li>
           <li><h3>选择 AI 引擎</h3><p>打开「模型与推理」，选择已经登录的引擎。它会处理所有已接入会话的后续消息，支持的模型和推理档位以客户端为准。</p></li>
-          <li><h3>选择微信账号和聊天</h3><p>进入「微信桥接」，先选登录账号，再选私聊或群聊，设置会话权限并启动桥接。回到微信发句「你好」试试。</p></li>
+          <li><h3>选择微信账号和聊天</h3><p>在「微信桥接」核对账号并启动桥接。选好好友或群聊，在「高级设置」调整规则和权限，点「接入聊天」生效。</p></li>
         </ol>
         <a class="textlink" href="https://github.com/Banan1cee/WeBridge/blob/main/使用说明.txt">阅读完整使用说明<svg class="icon small"><use href="#arrow"/></svg></a>
       </div>
@@ -113,14 +113,15 @@
       </div>
       <div class="questions">
         <details id="migration-help" open>
-          <summary>如何从旧版升级到 1.3.8？</summary>
+          <summary>如何从旧版升级到 1.4.0？</summary>
           <p>如果你用的是 1.3.7 或更早版本，旧版可能无法收到公告或检查更新。这次请手动覆盖安装一次。</p>
           <p>① 在旧版点「数据目录」确认位置。等任务完成，保存设置，停止桥接并完全退出 WeBridge，备份数据目录。</p>
-          <p>② <a href="https://github.com/Banan1cee/WeBridge/releases/download/v1.3.8/WeBridge-1.3.8-Setup-x64.exe">下载 1.3.8 安装包</a>，运行后选原安装目录，无需卸载。打开新版确认设置，再点「启动桥接」。</p>
-          <p>已经是 1.3.8？无需重装。今后可直接用左下角「检查更新」，点顶部铃铛回看公告。<a href="https://github.com/Banan1cee/WeBridge/releases/tag/v1.3.8">查看更新说明</a></p>
+          <p>② <a href="https://github.com/Banan1cee/WeBridge/releases/download/v1.4.0/WeBridge-1.4.0-Setup-x64.exe">下载 1.4.0 安装包</a>，运行后选原安装目录，无需卸载。打开新版确认设置，再点「启动桥接」。</p>
+          <p>1.3.8 用户可直接使用左下角「检查更新」。在线更新失败时，也可按上面两步手动升级。<a href="https://github.com/Banan1cee/WeBridge/releases/tag/v1.4.0">查看更新说明</a></p>
         </details>
         <details><summary>需要单独填写 API Key 吗？</summary><p>桥接对话使用你在电脑上登录的引擎。先按对应客户端的要求完成配置，WeBridge 会沿用它的服务和额度。可选的语音识别、语音合成服务可能需要另配密钥。</p></details>
-        <details><summary>群友能直接操作我的电脑吗？</summary><p>普通会话默认只允许聊天和看图。单独开启附件权限后，才能处理该会话提交的文件。主人在群里也沿用群权限。可审批的额外操作会发到主人私聊，确认来源和范围后再决定是否同意。</p></details>
+        <details><summary>怎么给不同群友设置回复概率？</summary><p>在「微信桥接 → 已接入」点群名或「设置」。在「回复规则」选择「允许偶尔插话」可设本群概率，进「群成员」可单独调整。0% 只关闭普通插话，想完全不回应某人可选择「不回复此成员」。</p></details>
+        <details><summary>群友能直接操作我的电脑吗？</summary><p>普通群消息沿用本群权限。电脑任务申请默认关闭，需要为指定群的指定主人单独开启。每次都要绑定主人在私聊中核对全文并确认，结果只回该私聊。</p></details>
         <details><summary>怎么让它记住我，按喜欢的口吻说话？</summary><p>在「人设」里选预设，修改性格和说话方式，或选择「完全自定义提示词」并保存。每条私聊、每个群聊分别保留会话。群内成员共享本群的上下文。</p></details>
         <details><summary>为什么没有收到改好的文件？</summary><p>先确认微信已下载文件、该会话已开启附件权限，再在同一聊天中明确说「把修改后的文件发给我」。如果仍未收到，请在「诊断」检查微信窗口和引擎状态。桌面自动化会受客户端版本和窗口状态影响。</p></details>
         <details><summary>消息和附件会发到哪里？</summary><p>WeBridge 在 Windows 电脑上运行，把已接入会话的请求交给选中的引擎。引擎和语音服务可能会把内容传到云端。请先确认各服务的数据处理规则，只接入你有权处理的会话。</p></details>

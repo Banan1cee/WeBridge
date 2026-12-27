@@ -8,11 +8,14 @@ import os
 from pathlib import Path
 import queue
 import re
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+
+from attachments import make_directory
 
 
 IMAGE_FORMATS = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
@@ -82,7 +85,7 @@ def inline_image(path, mime):
 def number(value):
     try:
         return int(value)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return 0
 
 
@@ -165,12 +168,15 @@ def workspaces(home):
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return []
     result = []
-    for key in dict.fromkeys([default] + order + list(records)):
+    for key in dict.fromkeys(k for k in [default] + order + list(records) if isinstance(k, str)):
         item = records.get(key)
         if not isinstance(item, dict):
             continue
         place = item.get('path')
-        if not isinstance(place, str) or not Path(place).is_absolute() or not Path(place).is_dir():
+        try:
+            if not isinstance(place, str) or not Path(place).is_absolute() or not Path(place).is_dir():
+                continue
+        except (OSError, ValueError):
             continue
         result.append({'path': place, 'title': item.get('title') or Path(place).name,
                        'default': key == default, 'lastUsed': number(item.get('updatedAt'))})
@@ -179,6 +185,59 @@ def workspaces(home):
 
 class AcpError(RuntimeError):
     pass
+
+
+class WorkspaceError(AcpError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def resolve_workspace(state, settings, engine, home=None, *, prepare=True):
+    """Return the effective directory and a path-free source for diagnostics."""
+    if engine not in ('deepseek', 'codex'):
+        raise ValueError('Unexpected workspace engine')
+    restricted = settings.get('capability', 'owner') != 'owner'
+    key = 'workspace' if restricted or engine == 'deepseek' else 'codexWorkspace'
+    label = 'DSH' if engine == 'deepseek' else 'Codex'
+    picked = settings.get(key)
+    empty = picked is None or (isinstance(picked, str) and not picked.strip())
+    if restricted or not empty:
+        # A stale explicit selection must never open some other user project.
+        try:
+            if isinstance(picked, str) and picked.strip():
+                folder = Path(picked)
+                if folder.is_absolute() and folder.is_dir():
+                    return str(folder.resolve(strict=True)), 'scoped' if restricted else 'selected'
+        except (OSError, ValueError, RuntimeError):
+            pass
+        if restricted:
+            raise WorkspaceError('scoped_missing', f'当前会话没有可用的 {label} 隔离工作区。')
+        raise WorkspaceError('selected_missing', f'{label} 已选工作区不可用。请在「模型与推理」重新选目录或恢复默认工作区，然后点「保存」。')
+
+    if engine == 'deepseek':
+        project = next((item for item in workspaces(home or harness_home()) if item['default']), None)
+        if project:
+            try:
+                return str(Path(project['path']).resolve(strict=True)), 'dsh_default'
+            except (OSError, ValueError, RuntimeError):
+                pass
+    folder = Path(state) / ('dsh-workspace' if engine == 'deepseek' else 'codex-workspace')
+    try:
+        # Never follow redirects. Diagnostics and group requests only inspect the path.
+        folder = folder.absolute()
+        for part in reversed((folder, *folder.parents)):
+            try:
+                info = part.lstat()
+            except FileNotFoundError:
+                if prepare:
+                    return str(make_directory(folder).resolve(strict=True)), 'automatic'
+                return str(folder), 'automatic_pending'
+            if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+                raise ValueError('Unavailable directory')
+        return str(folder.resolve(strict=True)), 'automatic'
+    except (OSError, ValueError, RuntimeError) as error:
+        raise WorkspaceError('automatic_unavailable', f'无法使用 {label} 专用工作区。请检查 WeBridge 数据目录权限，或在「模型与推理」选择可用目录并保存。') from error
 
 
 class SessionResumeError(AcpError):
@@ -436,13 +495,7 @@ class Harness:
         self.ensure(settings, system or '')
 
     def workspace(self, settings):
-        workspace = settings.get('workspace', '')
-        if not Path(workspace).is_absolute() or not Path(workspace).is_dir():
-            candidate = next(iter(workspaces(self.home)), None)
-            workspace = candidate['path'] if candidate else ''
-        if not workspace:
-            raise AcpError('请先在 DeepSeek Harness 打开一个项目，或在「引擎」选择工作区。')
-        return str(Path(workspace).resolve(strict=True))
+        return resolve_workspace(self.state, settings, 'deepseek', self.home)[0]
 
     def read_model_profile(self, argv, env):
         # Desktop and ACP have separate profiles. Let DSH's own adapter expand

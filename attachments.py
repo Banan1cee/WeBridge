@@ -109,10 +109,27 @@ def safe_name(path, name):
 SHARED_TYPES = {'.txt', '.md', '.csv', '.pdf', '.docx', '.xlsx', '.pptx', *IMAGE_MIME}
 
 
-def authorized_folder(value):
+def _archive_path(value):
+    """Use Win32 extended lengths internally, only for ordinary local drive paths."""
+    path = Path(value)
+    if os.name != 'nt':
+        return path
+    # Extended paths bypass Win32 normalization. Validate before adding the prefix.
+    if (not path.is_absolute() or not re.fullmatch(r'[A-Za-z]:', path.drive)
+            or any(part.endswith((' ', '.')) or ':' in part or Path(part).is_reserved()
+                   for part in path.parts[1:])):
+        raise ValueError('归档只支持有效的本地目录和文件名。')
+    return Path('\\\\?\\' + str(path))
+
+
+def authorized_folder(value, *, archive=False):
     root = Path(value or '')
     if (not root.is_absolute() or not root.name or str(root).startswith(('\\\\', '//'))
-            or '..' in root.parts or not root.is_dir()):
+            or '..' in root.parts):
+        raise ValueError('请为当前会话选择本地专用子目录。')
+    if archive:
+        root = _archive_path(root)
+    if not root.is_dir():
         raise ValueError('请为当前会话选择本地专用子目录。')
     for folder in (root, *root.parents):
         if folder.is_symlink() or getattr(folder.lstat(), 'st_file_attributes', 0) & 0x400:
@@ -158,11 +175,12 @@ def library_matches(root, keyword):
 
 def archive_attachment(item, cache, rule, account, chat):
     """Only local rules. File contents are never submitted for classification."""
-    root = authorized_folder(rule.get('archiveFolder'))
-    path, identity = fingerprint(item['path'], cache)
+    root = authorized_folder(rule.get('archiveFolder'), archive=True)
+    cache = _archive_path(cache)
+    path, identity = fingerprint(_archive_path(item['path']), cache)
     source = Path(path)
     name = safe_name(source, item['name'])
-    if source.suffix.lower() not in SHARED_TYPES or name.startswith('.'):
+    if source.suffix.lower() not in SHARED_TYPES or name.startswith('.') or Path(name).is_reserved():
         raise ValueError('仅可归档普通文档与图片。')
     group = hashlib.sha256((account + '\0' + chat).encode()).hexdigest()[:16]
     directory = make_directory(root / ('群-' + group))

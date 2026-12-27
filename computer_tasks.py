@@ -116,20 +116,20 @@ class ComputerTasks:
     def workspace(self, settings, engine):
         """Use the owner's current choice without changing the active engine/session."""
         state = self.service.settings_path.parent
-        selected = settings.get('workspace' if engine=='deepseek' else engine+'Workspace')
-        if not selected:
-            if engine == 'deepseek':
-                from acp_client import harness_home, workspaces
-                selected = next(iter(workspaces(harness_home())), {}).get('path')
-            elif engine == 'codex':
-                selected = str(state / 'codex-workspace')
-            else:
-                selected = str(state / 'desktop-app-tasks' / engine)
+        if engine in ('deepseek', 'codex'):
+            from acp_client import resolve_workspace, WorkspaceError
+            try:
+                # Derive the same target as execution, without creating a folder on a group request.
+                selected, _ = resolve_workspace(state, settings, engine, prepare=False)
+            except WorkspaceError:
+                return ''
+        else:
+            selected = settings.get(engine + 'Workspace') or str(state / 'desktop-app-tasks' / engine)
         if not selected or not plain(selected) or not Path(selected).is_absolute():
             return ''
         try:
             path = Path(selected)
-            # A missing explicit DSH folder would otherwise select another project.
+            # Keep the existing DSH requirement for a live directory before requesting approval.
             if engine == 'deepseek' and not path.is_dir():
                 return ''
             return str(path.resolve())

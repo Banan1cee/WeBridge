@@ -284,7 +284,11 @@ def main():
     worker.start()
     catalog_root = root / 'model-catalog'
     catalog_root.mkdir(exist_ok=True)
-    catalog_router = EngineRouter(catalog_root, service.stop, emit, lambda _: None, None)
+    def catalog_event(event, **fields):
+        # Listing the draft engine's models does not connect the active chat engine.
+        if event != 'engine':
+            emit(event, **fields)
+    catalog_router = EngineRouter(catalog_root, service.stop, catalog_event, lambda _: None, None)
     catalog_worker = threading.Thread(target=service.work_catalog, args=(catalog_router,), daemon=True)
     catalog_worker.start()
     bridge = BridgeSupervisor(service, root, server.server_port)
@@ -317,6 +321,7 @@ def main():
             report_data = snapshot(ROOT, root, current, service.bridge_health, service.last_heartbeat,
                                    service.ready, int(time.monotonic() - started), server.server_port)
             if kind == 'diagnostic_export':
+                report_data['appVersion'] = request.get('appVersion')
                 target = export_logs(root, report_data, request.get('raw') is True)
                 emit('diagnostics_feedback', message='诊断包已导出。', path=str(target))
             else:

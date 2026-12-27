@@ -26,6 +26,79 @@ from media_features import choose_sticker, choose_voice, sync_voice
 from reply_format import wechat_bubbles
 
 
+class ArchivePaths(unittest.TestCase):
+    """Use native Windows long paths only for the fixture and independent verification."""
+
+    def setUp(self):
+        base = Path(tempfile.gettempdir()).resolve()
+        if os.name == 'nt':
+            base = Path('\\\\?\\' + str(base))
+        temp = tempfile.TemporaryDirectory(dir=base)
+        self.addCleanup(temp.cleanup)
+        self.disk = Path(temp.name)
+        self.root = Path(str(self.disk).removeprefix('\\\\?\\'))
+        self.source = self.root / 'GB123.pdf'
+        (self.disk / self.source.name).write_bytes(b'fixture')
+        self.rule = dict(archiveFolder=str(self.root / 'archive'), archiveRules='标准=GB')
+        (self.disk / 'archive').mkdir()
+
+    def archive(self, chat='group-a', name='GB123.pdf'):
+        from attachments import archive_attachment
+        return archive_attachment(dict(path=str(self.source), name=name), self.root, self.rule, 'local', chat)
+
+    def test_long_target_preserves_categories_deduplication_and_group_isolation(self):
+        nested = Path('archive') / ('长文件夹' * 16) / ('文档' * 22)
+        directory = self.disk / nested
+        directory.mkdir(parents=True)
+        self.rule['archiveFolder'] = str(self.root / nested)
+        filename = 'GB-' + '中文资料' * 27 + '.pdf'
+        self.assertEqual(self.archive(name=filename), 'archived')
+        self.assertEqual(self.archive(name='改名.pdf'), 'duplicate')
+        self.assertEqual(self.archive(chat='group-b', name=filename), 'archived')
+        files = list(directory.glob('*/标准/*/' + filename))
+        self.assertEqual(len(files), 2)
+        self.assertGreater(len(str(files[0])), 260)
+        self.assertTrue(all(f.read_bytes() == b'fixture' for f in files))
+        self.assertFalse(list(directory.rglob('*.tmp')))
+
+    def test_long_source_and_configured_root(self):
+        deep = Path(*(['深层目录' * 12] * 6))
+        (self.disk / deep / 'cache').mkdir(parents=True)
+        (self.disk / deep / 'cache' / 'GB123.pdf').write_bytes(b'long source')
+        (self.disk / deep / 'files').mkdir()
+        self.root = self.root / deep
+        self.source = self.root / 'cache' / 'GB123.pdf'
+        self.rule['archiveFolder'] = str(self.root / 'files')
+        self.assertGreater(len(str(self.root)), 260)
+        self.assertEqual(self.archive(), 'archived')
+        self.assertEqual(self.archive(), 'duplicate')
+        saved, = (self.disk / deep / 'files').glob('*/标准/*/GB123.pdf')
+        self.assertEqual(saved.read_bytes(), b'long source')
+
+    def test_invalid_root_and_cache_escape_are_rejected(self):
+        for invalid in (str(self.root / 'archive' / '..'), 'relative', r'\\server\share\archive',
+                        r'\\?\C:\untrusted', r'\\.\C:\untrusted'):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.rule['archiveFolder'] = invalid
+                self.archive()
+        self.rule['archiveFolder'] = str(self.root / 'archive')
+        self.root = self.root / 'archive'
+        with self.assertRaises(ValueError):
+            self.archive()
+        self.assertFalse(list((self.disk / 'archive').iterdir()))
+
+    def test_partial_copy_is_removed_and_retry_works(self):
+        nested = Path('archive') / ('年度报告' * 16) / ('资料' * 22)
+        directory = self.disk / nested
+        directory.mkdir(parents=True)
+        self.rule['archiveFolder'] = str(self.root / nested)
+        with patch('attachments.shutil.copyfileobj', side_effect=OSError('interrupted')):
+            with self.assertRaisesRegex(OSError, 'interrupted'):
+                self.archive()
+        self.assertFalse([f for f in directory.rglob('*') if f.is_file()])
+        self.assertEqual(self.archive(), 'archived')
+
+
 class HarnessDiscovery(unittest.TestCase):
     def test_session_resume_only_replaces_an_explicitly_missing_session(self):
         from queue import Queue

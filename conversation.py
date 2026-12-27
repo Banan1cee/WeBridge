@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 
-from acp_client import AcpError, SessionResumeError, TurnInterrupted
+from acp_client import AcpError, SessionResumeError, TurnInterrupted, resolve_workspace, WorkspaceError
 from attachments import bounded_file, copy_attachment, make_directory, media_item, safe_name, validate_document
 from file_requests import FileMemory, Request as FileRequest, SEND as SEND_REQUEST, STOP as STOP_SEND, EDIT, FORMAT, PHOTO_EDIT, reference_only
 from desktop_client import APPS, WorkBuddyAccessError
@@ -218,6 +218,8 @@ ENGINE_FAILURE_PATTERNS = (
 
 def engine_failure_text(error, owner=True):
     """把引擎异常翻译成能直接发到微信的话。内部报错原文只进诊断日志。"""
+    if owner and isinstance(error, WorkspaceError):
+        return '请在 WeBridge「模型与推理」检查引擎工作区，选择可用目录或恢复默认后点「保存」。'
     if owner and isinstance(error, WorkBuddyAccessError):
         return '这条未提交。请展开 WorkBuddy 窗口。如果仍无法连接，请从托盘退出 WorkBuddy，再从开始菜单普通打开。'
     if isinstance(error, SessionResumeError):
@@ -1611,10 +1613,14 @@ class ConversationService:
                 engine = options.get('engine', 'deepseek')
                 options['refreshDesktopOptions'] = refresh
                 try:
-                    if engine == 'codex' and not options.get('codexWorkspace'):
-                        options['codexWorkspace'] = str(make_directory(self.settings_path.parent / 'codex-workspace'))
+                    if engine in ('deepseek', 'codex'):
+                        # The catalog worker has its own state folder, but must use the live chat's workspace.
+                        key = 'workspace' if engine == 'deepseek' else 'codexWorkspace'
+                        options[key] = resolve_workspace(self.settings_path.parent, options, engine)[0]
                     result = router.catalog(options, '读取可用模型与推理档位。', selected)
                 except (AcpError, OSError, KeyError, ValueError) as error:
+                    if isinstance(error, WorkspaceError):
+                        self.emit('log', stage='workspace_catalog', status=error.code, message=str(error))
                     result = {'error': str(error) if isinstance(error, AcpError) else '无法读取这套引擎的模型列表。'}
                 self.emit('model_catalog', generation=generation, engine=engine, **result)
         finally:
@@ -1945,7 +1951,10 @@ class ConversationService:
             answer, state = '', 'cancelled'
         except (AcpError, OSError, ValueError) as error:
             detail = str(error) if isinstance(error, AcpError) else '引擎未能完成本轮，请检查引擎设置。'
-            self.emit('error', stage='engine', status='failed', turn=row['id'], message=detail)
+            if isinstance(error, WorkspaceError):
+                self.emit('error', stage='workspace', status=error.code, turn=row['id'], message=detail)
+            else:
+                self.emit('error', stage='engine', status='failed', turn=row['id'], message=detail)
             # 诊断日志留原文；发给微信的必须是人话，绝不把内部报错原文发出去。
             answer = engine_failure_text(error, owner)
             state = 'failed'

@@ -42,7 +42,7 @@ internal sealed partial class WorkspaceWindow
 
     private void RequestDiagnostic(string type, bool raw = false)
     {
-        if (Send(Record("type", type, "raw", raw)))
+        if (Send(Record("type", type, "raw", raw, "appVersion", RunningVersion.ToString(3))))
             SetDiagnosticHint(type == "diagnostic_export" ? "正在打包日志…" : "正在检查…");
         else
             SetDiagnosticHint("本地内核当前不可用。");

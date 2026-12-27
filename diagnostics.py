@@ -19,8 +19,9 @@ from zipfile import ZipFile, ZIP_DEFLATED
 if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from acp_client import find_harness, harness_home
+from acp_client import find_harness, harness_home, resolve_workspace, WorkspaceError
 from codex_client import find_codex
+from delivery_status import NOTES
 from desktop_client import APPS, installed_app
 from wechat_accounts import account_directory
 
@@ -318,6 +319,7 @@ def snapshot(install, state, settings, health, last_seen, ready, uptime, port):
         (install / 'ffmpeg.exe').is_file() or list((install / 'python/Lib/site-packages/imageio_ffmpeg/binaries').glob('ffmpeg*.exe')))
     add('FFmpeg', ffmpeg, '转换微信媒体的组件可用。' if ffmpeg else '当前未检测到 FFmpeg，部分微信媒体转换可能受影响。')
     engine = settings.get('engine', 'deepseek')
+    workspace_state = 'not_applicable'
     if isinstance(engine, str) and engine in APPS:
         label = APPS[engine][0]
         installed = bool(installed_app(engine))
@@ -341,6 +343,16 @@ def snapshot(install, state, settings, health, last_seen, ready, uptime, port):
         signed_in = installed and account_path.is_file()
         add('模型账号', signed_in, '检测到 ' + label + ' 登录记录，有效性以实际请求为准。' if signed_in else
             '请在 ' + label + ' 桌面端登录。')
+        try:
+            _, workspace_state = resolve_workspace(state, settings, engine, prepare=False)
+            detail = {'selected': '已找到手动选择的目录。', 'dsh_default': '已找到 DSH 默认项目。',
+                      'automatic': '已找到 WeBridge 专用工作区。', 'scoped': '已找到会话隔离目录。',
+                      'automatic_pending': '首次使用时会自动建立专用工作区，无需手动选目录。'}
+            rows.append({'name': '引擎工作区', 'ok': None if workspace_state == 'automatic_pending' else True,
+                         'detail': label + ' · ' + detail[workspace_state]})
+        except WorkspaceError as error:
+            workspace_state = error.code
+            add('引擎工作区', False, str(error))
     else:
         add('模型引擎', False, '请在「模型与推理」选择可用引擎。')
     absent = [name for name in RUNTIME_FILES if not (install / name).is_file()]
@@ -358,7 +370,9 @@ def snapshot(install, state, settings, health, last_seen, ready, uptime, port):
     except (OSError, subprocess.SubprocessError):
         pass
     runtime = f"Python {platform.python_version()} · Node.js {node}\nWeChat Auto {bridge_version} · 端口 {port}"
-    return {'items': rows, 'paths': path_info(install, state), 'runtime': runtime}
+    return {'items': rows, 'paths': path_info(install, state), 'runtime': runtime,
+            'engine': engine if isinstance(engine, str) and engine in (*APPS, 'codex', 'deepseek') else 'unknown',
+            'workspaceState': workspace_state}
 
 
 def log_files(state):
@@ -407,6 +421,25 @@ def log_entries(state):
     return entries[-5000:]
 
 
+def safe_delivery_entry(line):
+    """Rebuild known delivery fields only. Discard chat identifiers, paths and arbitrary text."""
+    stamp = re.match(r'^(?:\d{4}-\d\d-\d\d[ T])?\[?(\d\d:\d\d:\d\d)', line)
+    prefix = stamp.group(0).lstrip('[') + ' ' if stamp else ''
+    failure = re.search(r'微信回复未发出[：:]\s*len=\d+\s+([a-z0-9_]+)\s*$', line)
+    if failure and failure[1] in NOTES:
+        return prefix + '[delivery] stage=text result=failed reason=' + failure[1]
+    match = re.search(r'\[(delivery|sticker)\] stage=(receipt|text|delivery|voice|background|pat|foreground|resolve_target|cancel|editor)'
+                      r'(?: elapsed_ms=([0-9]{1,9}))? result=(confirmed|unconfirmed|failed|uncertain|handled|skip|skipped|submitted|prepare|cancelled|blocked|sent|not_sent)'
+                      r'(?=\s|$)', line)
+    if not match:
+        return ''
+    reason = re.search(r' reason=([a-z0-9_]+)(?=\s|$)', line[match.end():])
+    allowed = ('send_failed', 'no_job_in_reply', 'chat_name_unresolved', 'reply_delivery_stopped',
+               'cancel_request_failed', 'wechat_unverified', 'voice_may_have_sent')
+    suffix = ' reason=' + reason[1] if reason and (reason[1] in NOTES or reason[1] in allowed) else ''
+    return prefix + match[0] + suffix
+
+
 def export_logs(state, report, raw):
     folder = state / 'diagnostics'
     folder.mkdir(parents=True, exist_ok=True)
@@ -415,13 +448,20 @@ def export_logs(state, report, raw):
     with ZipFile(target, 'x', compression=ZIP_DEFLATED) as archive:
         safe = {'runtime': report['runtime'], 'checks': [{'name': row['name'], 'ok': row['ok']} for row in report['items']],
                 'sizes': [{'name': row['name'], 'bytes': row['bytes']} for row in report['paths']]}
+        if report.get('engine') in (*APPS, 'codex', 'deepseek', 'unknown'):
+            safe['engine'] = report['engine']
+        if report.get('workspaceState') in ('not_applicable', 'selected', 'dsh_default', 'automatic',
+                                             'automatic_pending', 'scoped', 'automatic_unavailable',
+                                             'scoped_missing', 'selected_missing'):
+            safe['workspaceState'] = report['workspaceState']
+        if re.fullmatch(r'[0-9]{1,5}(?:\.[0-9]{1,5}){2,3}', str(report.get('appVersion', ''))):
+            safe['appVersion'] = str(report['appVersion'])
         archive.writestr('diagnostics.json', json.dumps(safe, ensure_ascii=False, indent=2))
         for path, source in log_files(state):
             entries = lines(path)
             if not raw:
                 if source == '桥接':
-                    entries = [match.group(0) for line in entries if (match := re.search(
-                        r'\[(?:delivery|sticker)\] stage=[a-z_]+ result=[a-z_]+(?: reason=[a-z0-9_:-]+)?', line))]
+                    entries = [entry for line in entries if (entry := safe_delivery_entry(line))]
                 else:
                     safe_entries = []
                     for line in entries:

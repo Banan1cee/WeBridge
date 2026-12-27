@@ -134,7 +134,7 @@ internal sealed partial class WorkspaceWindow
                     app = "Codex"; url = "https://openai.com/codex/";
                     create = "打开一个新对话";
                     step = "在侧栏点新对话或新线程。若提示选择项目，选一个专用空文件夹，别选整个桌面。";
-                    finish = "能点进提问框就可切回 WeBridge。以后可在「模型与推理」单独设置工作区。";
+                    finish = "能点进提问框就切回 WeBridge，点「保存并继续」。默认会使用专用工作区，无需另选目录。";
                     break;
                 case "doubao":
                     app = "豆包"; url = "https://www.doubao.com/download";
@@ -152,7 +152,7 @@ internal sealed partial class WorkspaceWindow
                     app = "DSH Desktop"; url = "https://www.dshdesktop.cn/";
                     create = "点左上角的「新会话」";
                     step = "已看到空白对话框就不用再点。若提示选择工作区，可以新建一个空文件夹并选中它。";
-                    finish = "点一下输入框。看到光标闪烁后，保持 DSH 开着，切回 WeBridge。";
+                    finish = "看到输入光标后切回 WeBridge，点「保存并继续」。默认跟随 DSH 项目，没有默认项目时会自动建立专用目录。";
                     break;
             }
             var download = Action("前往 " + app + " 下载页  ↗", delegate { OpenReleaseLink(url, "无法打开下载页，请访问 " + url); });

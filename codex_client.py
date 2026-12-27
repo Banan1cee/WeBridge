@@ -11,7 +11,7 @@ import subprocess
 import threading
 import time
 
-from acp_client import AcpError, SessionResumeError, TurnInterrupted
+from acp_client import AcpError, SessionResumeError, TurnInterrupted, resolve_workspace
 from wechat_tools import scope_tools, TOOLS, handle as wechat_tool
 
 
@@ -214,17 +214,7 @@ class Codex:
         self.ensure(settings)
 
     def workspace(self, settings):
-        restricted = settings.get('capability', 'owner') != 'owner'
-        picked = settings.get('workspace' if restricted else 'codexWorkspace')
-        if not isinstance(picked, str) or not picked:
-            if restricted:
-                raise AcpError('当前会话没有可用的 Codex 隔离工作区。')
-            picked = self.state / 'codex-workspace'
-            picked.mkdir(exist_ok=True)
-        path = Path(picked)
-        if not path.is_absolute() or not path.is_dir():
-            raise AcpError('Codex 工作区不存在。请在「模型与推理」选择一个本机文件夹。')
-        return str(path.resolve(strict=True))
+        return resolve_workspace(self.state, settings, 'codex')[0]
 
     def ensure(self, settings):
         with self.ensure_lock:

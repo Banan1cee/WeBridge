@@ -20,7 +20,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("WeBridge")]
 [assembly: System.Reflection.AssemblyProduct("WeBridge")]
-[assembly: System.Reflection.AssemblyVersion("1.4.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.4.1.0")]
 
 internal static class Program
 {
@@ -1665,9 +1665,12 @@ internal sealed partial class WorkspaceWindow : Window
         enginePicker = EngineChoices(Text(settings, "engine", "deepseek"));
         if (guiding) return GuideEnginePage(enginePicker);
         engineValue = ShortLine(engineStatus, 12, false, ChatColor);
-        profile.Children.Add(Ends(Label("当前引擎", 16, true),engineValue));
+        profile.Children.Add(Ends(Label("选择引擎", 16, true),engineValue));
         profile.Children.Add(Gap(11));
         profile.Children.Add(enginePicker);
+        var activeEngine = Label("", 12, false, "#52686B");
+        profile.Children.Add(Gap(5));
+        profile.Children.Add(activeEngine);
         profile.Children.Add(Gap(15));
         modelCatalogs.TryGetValue(Selected(enginePicker), out modelCatalog);
         var harnessOptions = Column();
@@ -1680,13 +1683,14 @@ internal sealed partial class WorkspaceWindow : Window
             string engine = Selected(enginePicker);
             workspaces.Items.Add(Choice("", engine == "workbuddy" ? "WeBridge 专用 WorkBuddy 工作区"
                 : engine == "doubao" ? "WeBridge 专用豆包工作区"
-                : EditingCodex ? "WeBridge 专用 Codex 工作区" : "跟随 Harness 默认工作区"));
+                : EditingCodex ? "WeBridge 专用 Codex 工作区" : "自动 · DSH 默认项目或 WeBridge 专用工作区"));
             workspaceLabel.Text = EditingDesktopApp ? "附件与成果工作区" : "工作区";
             string saved = Text(settings, WorkspaceKey);
+            if (String.IsNullOrWhiteSpace(saved)) saved = "";
             if (!EditingDesktopApp && !EditingCodex)
                 foreach (var project in projects) workspaces.Items.Add(Choice(Text(project, "path"), Text(project, "title"), Text(project, "path")));
             if (saved.Length > 0 && !workspaces.Items.Cast<ComboBoxItem>().Any(item => (string)item.Tag == saved))
-                workspaces.Items.Add(Choice(saved, new DirectoryInfo(saved).Name, saved));
+                workspaces.Items.Add(Choice(saved, saved, saved));
             Pick(workspaces, saved);
         };
         fillWorkspaces();
@@ -1705,7 +1709,7 @@ internal sealed partial class WorkspaceWindow : Window
         var workspaceRow = new DockPanel { LastChildFill = true };
         var chooseWorkspace = Action("选择目录", delegate
         {
-            using (var dialog = new Forms.FolderBrowserDialog { ShowNewFolderButton = false, Description = workspaceLabel.Text })
+            using (var dialog = new Forms.FolderBrowserDialog { ShowNewFolderButton = true, Description = workspaceLabel.Text })
                 if (dialog.ShowDialog() == Forms.DialogResult.OK)
                 {
                     if (!workspaces.Items.Cast<ComboBoxItem>().Any(item => (string)item.Tag == dialog.SelectedPath))
@@ -1727,16 +1731,51 @@ internal sealed partial class WorkspaceWindow : Window
         var appHint = Label("", 13, false, "#52686B");
         profile.Children.Add(appHint);
         var hint = Label("", 12, false, "#0F665C");
+        Action showActive = delegate
+        {
+            string current = Text(settings, "engine", "deepseek");
+            string saved = Text(settings, WorkspaceKey);
+            bool changed = Selected(enginePicker) != current ||
+                Selected(workspaces) != (String.IsNullOrWhiteSpace(saved) ? "" : saved);
+            activeEngine.Text = "当前生效 · " + EngineLabel(current) + (changed
+                ? "　更改尚未生效，请点下方「保存」。"
+                : EditingDesktopApp ? "" : "　默认工作区可直接使用，也可以指定目录。");
+            hint.Text = changed ? "引擎或工作区尚未保存。" : "";
+        };
+        showActive();
+        workspaces.SelectionChanged += delegate { showActive(); };
         profile.Children.Add(Row(Action("保存", delegate
         {
+            string picked = Selected(workspaces);
+            if (!EditingDesktopApp && picked.Length > 0 && !Directory.Exists(picked))
+            {
+                hint.Text = "所选目录不可用，请选工作区列表第一项或重新选目录，再点「保存」。";
+                return;
+            }
+            var previous = new Dictionary<string, object>(settings);
             settings["engine"] = Selected(enginePicker);
-            settings[WorkspaceKey] = Selected(workspaces);
+            settings[WorkspaceKey] = picked;
             SaveModelChoice();
             if (!EditingDesktopApp)
                 settings["permission"] = mode.SelectedIndex == 1 ? "workspace-write" : "read-only";
             if (Save())
             {
-                hint.Text = "已保存，下次对话时使用。";
+                showActive();
+                if (Text(previous, "engine", "deepseek") != Selected(enginePicker) ||
+                    Text(previous, WorkspaceKey) != picked)
+                {
+                    engineStatus = "已保存，等待连接";
+                    Status();
+                }
+                hint.Text = "已保存，下一条消息将使用 " + EngineLabel(Selected(enginePicker)) + "。";
+                if (!EditingDesktopApp) LoadModels(Selected(modelPicker), true);
+            }
+            else
+            {
+                settings.Clear();
+                foreach (var pair in previous) settings[pair.Key] = pair.Value;
+                showActive();
+                hint.Text = "保存失败，仍使用原设置。请检查 WeBridge 数据目录的写入权限。";
             }
         }, "AccentAction"), Action("重新检测本机引擎", delegate { Send(Record("type", "catalog")); })));
         profile.Children.Add(Gap(7));
@@ -1775,6 +1814,7 @@ internal sealed partial class WorkspaceWindow : Window
             modelCatalogs.TryGetValue(Selected(enginePicker), out modelCatalog);
             chatModePicker.Items.Clear();
             fillWorkspaces();
+            showActive();
             fillPath();
             updateVisibility();
             FillModels(Text(settings, ModelKey), Text(settings, ReasoningKey));

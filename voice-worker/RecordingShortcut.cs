@@ -13,11 +13,14 @@ public sealed record RecordingShortcut(ushort[] Keys, string Label)
         var tokens=value.Split('+').Select(s=>s.Trim()).ToArray();
         if(tokens.Length>4||tokens.Any(string.IsNullOrEmpty))throw new ArgumentException("快捷键格式无效");
         var modifiers=new HashSet<ushort>(); ushort? main=null; string mainLabel=null;
+        var labelsMap=new Dictionary<ushort,string>();
         foreach(var token in tokens)
         {
             string key=token.ToUpperInvariant();
             ushort modifier=key is "CTRL" or "CONTROL" ? (ushort)0x11 : key=="ALT"?(ushort)0x12:key=="SHIFT"?(ushort)0x10:(ushort)0;
-            if(modifier!=0){if(!modifiers.Add(modifier))throw new ArgumentException("快捷键修饰键不能重复");continue;}
+            string specialLabel=null;
+            if(modifier==0 && (key is "右ALT" or "右 ALT" or "RALT")){modifier=(ushort)0xA5;specialLabel="右 Alt";}
+            if(modifier!=0){if(!modifiers.Add(modifier))throw new ArgumentException("快捷键修饰键不能重复");if(specialLabel!=null)labelsMap[modifier]=specialLabel;continue;}
             if(main.HasValue)throw new ArgumentException("只能配置一个普通按键，其他按键须为 Ctrl、Alt、Shift");
             if(key.Length==1&&((key[0]>='A'&&key[0]<='Z')||(key[0]>='0'&&key[0]<='9'))){main=key[0];mainLabel=key;}
             else if(Regex.IsMatch(key,@"^F(?:[1-9]|1[0-9]|2[0-4])$")){main=(ushort)(0x70+int.Parse(key[1..])-1);mainLabel=key;}
@@ -27,8 +30,8 @@ public sealed record RecordingShortcut(ushort[] Keys, string Label)
         }
         if(modifiers.Count==0&&!main.HasValue)throw new ArgumentException("快捷键不能为空");
         var result=new List<ushort>();var labels=new List<string>();
-        foreach(var pair in new[]{(Code:(ushort)0x11,Name:"Ctrl"),(Code:(ushort)0x12,Name:"Alt"),(Code:(ushort)0x10,Name:"Shift")})
-            if(modifiers.Contains(pair.Code)){result.Add(pair.Code);labels.Add(pair.Name);}
+        foreach(var pair in new[]{(Code:(ushort)0x11,Name:"Ctrl"),(Code:(ushort)0xA5,Name:"右 Alt"),(Code:(ushort)0x12,Name:"Alt"),(Code:(ushort)0x10,Name:"Shift")})
+            if(modifiers.Contains(pair.Code)){result.Add(pair.Code);labels.Add(labelsMap.TryGetValue(pair.Code,out var ml)?ml:pair.Name);}
         if(main.HasValue){result.Add(main.Value);labels.Add(mainLabel);}
         return new RecordingShortcut(result.ToArray(),string.Join("+",labels));
     }

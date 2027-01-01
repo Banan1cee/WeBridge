@@ -4,6 +4,7 @@ import html
 import os
 import re
 import threading
+import time
 
 import engine as G
 try:
@@ -15,7 +16,7 @@ except ImportError:  # 测试里按 bridge.receiver_mixin 导入时走包内相�
 # 识别一条媒体最多等多久。长截图会拆成 2~3 段、每段一次看图请求（单次请求超时
 # 120 秒），所以图片给得宽一些；但必须有上限：这些活都跑在「同一会话串行」的消息
 # worker 里，不设上限时任何一次卡住都会让整个会话排到最后一条消息过期。
-MEDIA_TIMEOUTS = {'图片': 180.0, '表情': 150.0, '语音': 120.0}
+MEDIA_TIMEOUTS = {'图片': 20.0, '表情': 20.0, '语音': 120.0}
 _MEDIA_TIMEOUT_FALLBACK = 120.0
 
 
@@ -58,6 +59,19 @@ def run_media_with_timeout(recognize, kind, msg, log=None, timeout=None):
                    type(exc).__name__))
         return ''
     return box.get('text') or ''
+
+
+def _image_timing(msg, stage, log=None, **extra):
+    if not isinstance(msg, dict):
+        return
+    received = msg.get('_image_received_mono')
+    elapsed = int(max(0.0, time.monotonic() - received) * 1000) if received else None
+    fields = ['[image-timing] stage=%s' % stage]
+    if elapsed is not None:
+        fields.append('elapsed_ms=%d' % elapsed)
+    fields.extend('%s=%s' % (key, value) for key, value in extra.items())
+    if log:
+        log(' '.join(fields))
 
 
 def image_key_note(db, downloader=None):
@@ -318,6 +332,7 @@ class ReceiverMixin:
             if not user or lid is None:
                 G.log('图片识别跳过：消息缺会话或消息 id')
                 return ''
+            _image_timing(msg, 'image_received', G.log)
             path = None
             key_missing = False
             for _attempt in range(4):
@@ -368,6 +383,7 @@ class ReceiverMixin:
             if len(raw) > 8 * 1024 * 1024:
                 G.log('图片太大，跳过')
                 return ''
+            _image_timing(msg, 'image_ready', G.log, bytes=len(raw))
             if raw[:4] == b'wxgf':
                 try:
                     conv = self._get_media()._wxgf_to_jpg(raw)
@@ -432,13 +448,14 @@ class ReceiverMixin:
                 prompt = ''
                 if len(parts) > 1:
                     prompt = '这是一张长截图从上往下的第 %d/%d 段。逐条转写这一段里的文字（分清左边对方/右边本人），不要省略。' % (idx + 1, len(parts))
-                r = G.LOCAL_HTTP.post(base + '/api/vision', json={'image': base64.b64encode(part).decode(), 'mime': mime, 'prompt': prompt}, timeout=120)
+                r = G.LOCAL_HTTP.post(base + '/api/vision', json={'image': base64.b64encode(part).decode(), 'mime': mime, 'prompt': prompt}, timeout=20)
                 data = r.json()
                 piece = str(data.get('text') or '').strip()
                 if piece:
                     texts.append(piece)
                 if not data.get('ok', True):
                     G.log_throttled('img-fail:' + str(data.get('error'))[:40], '第 %d 段识别失败：%s' % (idx + 1, data.get('error')))
+            _image_timing(msg, 'vision_done', G.log, parts=len(parts))
             text = '\n'.join(texts).strip()
             if len(text) > 1200:
                 text = text[:1200] + '…'
@@ -526,6 +543,24 @@ class ReceiverMixin:
                     if reason:
                         G.log('图片预览兜底跳过 reason=%s' % reason)
                         return b''
+                    if self.gui is None:
+                        self.gui = self.new_window_driver()
+                    self.bind_gui_window(self.gui)
+                    u = self.gui._get_uia()
+                    if u is None:
+                        G.log('图片预览兜底跳过 reason=no_ui')
+                        return b''
+                    current = str(u.current_chat() or '').strip()
+                    if current != chat_name:
+                        keys = self.aliases_for(msg.get('username') or '', chat_name)
+                        if not keys or not u.open_chat(keys):
+                            G.log('图片预览兜底跳过 reason=chat_switch_failed')
+                            return b''
+                        current = str(u.current_chat() or '').strip()
+                        if current != chat_name:
+                            G.log('图片预览兜底跳过 reason=chat_switch_failed')
+                            return b''
+                        G.log('图片预览兜底已切到目标会话')
                     if original:
                         remaining = min(1.2, original_deadline - time.monotonic() - 0.18)
                         if remaining < 0.6:
@@ -616,14 +651,26 @@ class ReceiverMixin:
                 G.log('语音没落盘（这条微信没缓存到本地），跳过')
                 return ''
             try:
-                import pysilk
+                with open(path, 'rb') as f:
+                    voice_magic = f.read(13)
             except Exception:
-                G.log('缺少 pysilk，装一下：pip install silk-python')
-                return ''
-            pcm = io.BytesIO()
-            with open(path, 'rb') as f:
-                pysilk.decode(f, pcm, G.VOICE_SAMPLE_RATE)
-            raw = pcm.getvalue()
+                voice_magic = b''
+            if voice_magic == b'#!OPUS_RAW_V1':
+                try:
+                    from opus_voice import opus_raw_to_pcm
+                except ImportError:
+                    from .opus_voice import opus_raw_to_pcm
+                raw = opus_raw_to_pcm(path, G.VOICE_SAMPLE_RATE)
+            else:
+                try:
+                    import pysilk
+                except Exception:
+                    G.log('缺少 pysilk，装一下：pip install silk-python')
+                    return ''
+                pcm = io.BytesIO()
+                with open(path, 'rb') as f:
+                    pysilk.decode(f, pcm, G.VOICE_SAMPLE_RATE)
+                raw = pcm.getvalue()
             seconds = len(raw) / float(G.VOICE_SAMPLE_RATE * 2)
             if seconds < 0.3:
                 G.log('语音太短（%.1fs），跳过' % seconds)
@@ -727,14 +774,16 @@ class ReceiverMixin:
                     return
                 content = '（对方发了一个表情包，画面是：%s）' % desc
             elif mtype == '图片':
+                msg['_image_received_mono'] = G.time.monotonic()
+                G.log('[image-timing] stage=image_received elapsed_ms=0')
                 desc = run_media_with_timeout(lambda: self.describe_image(msg), '图片', msg, G.log)
                 if not desc:
                     # 取不到图就装没看见，用户只会觉得「又卡死了」。改成让她自然地回一句：
                     # 明确禁止编造画面，只允许问一句 / 让对方再发。
                     media_failed('图片')
                     content = ('（对方发了一张图片，但这边没取到、也看不清。'
-                               '不要编造图里的内容；可以自然地回一句，比如问对方图怎么了、'
-                               '或让对方再发一次 / 说说图里是什么）')
+                               '不要编造图里的内容；请用装傻的口吻回：阿巴阿巴😅，'
+                               '再问对方图怎么了，或让对方再发一次 / 说说图里是什么）')
                     media_placeholder = True
                 else:
                     content = '（对方发了一张图片，图里是：%s）' % desc
@@ -1015,6 +1064,8 @@ class ReceiverMixin:
                         self.cancel_reply_sticker(data['sticker'], username)
                     G.log('[delivery] stage=text result=failed reason=send_failed remainingBubbles=cancelled stickers=cancelled')
                     return
+                if mtype == '图片' and first:
+                    _image_timing(msg, 'reply_sent', G.log)
                 first = False
                 G.time.sleep(0.6)
             _stk = data.get('sticker') or None

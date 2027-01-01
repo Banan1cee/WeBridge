@@ -19,7 +19,7 @@ internal static class Program
         {
             var config = AutoVoiceSettings.LoadOrDefault(previewRoot);
             var key = BreezeSpeech.LoadKey(SpeechProviders.KeyFile(previewRoot, config.Provider));
-            if (string.IsNullOrWhiteSpace(key)) return 3;
+            if (string.IsNullOrWhiteSpace(key) && config.Provider != "local") return 3;
             try
             {
                 await SpeechProviders.Generate(config.Provider, key, config.Model, config.Voice,

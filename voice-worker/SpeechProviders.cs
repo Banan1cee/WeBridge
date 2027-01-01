@@ -35,12 +35,23 @@ public static class SpeechProviders
         return JsonSerializer.Deserialize<BreezeSpeech.Choice[]>(stream);
     });
     public static readonly Provider[] All = {
+        new("local", "本地语音 voxd（免费·无需 Key）", LocalBaseUrl, ""),
         new("breezeblue", "BreezeBlue", BreezeSpeech.BaseUrl, "https://breezeblue.ai/zh/app/developer/api-keys"),
         new("minimax", "MiniMax", "https://api.minimax.cn/v1", "https://platform.minimax.cn/console/keys"),
         new("siliconflow", "硅基流动 SiliconFlow", "https://api.siliconflow.cn/v1", "https://cloud.siliconflow.cn/account/ak"),
         // DeepSeek TTS：/v1/tools/tts，参数是 voice_id + format，和 OpenAI 那套不同，单独走分支。
         new("deepseek", "DeepSeek", "https://api.deepseek.com", "https://platform.deepseek.com/api_keys")
     };
+    public const string LocalDefaultModel = "voxd";
+    public const string LocalDefaultVoice = "loli12-gsv";
+    public static string LocalBaseUrl
+    {
+        get
+        {
+            string value = Environment.GetEnvironmentVariable("WEBRIDGE_VOXD_URL");
+            return string.IsNullOrWhiteSpace(value) ? "http://127.0.0.1:8765" : value.Trim().TrimEnd('/');
+        }
+    }
     public static Provider Get(string id) => All.FirstOrDefault(p => p.Id == id)
         ?? throw new ArgumentException("不支持的语音厂商，请重新选择");
     public static string KeyFile(string root, string id)
@@ -50,6 +61,7 @@ public static class SpeechProviders
     }
 
     public static SpeechProfile Defaults(string id) => id switch {
+        "local" => new() { Model = LocalDefaultModel, Voice = LocalDefaultVoice },
         "breezeblue" => new() { Model = BreezeSpeech.DefaultModelId, Voice = BreezeSpeech.DefaultVoiceId },
         "minimax" => new() { Model = "speech-2.8-turbo", Voice = MiniMaxDefaultVoice },
         "siliconflow" => new() { Model = CosyModel, Voice = CosyModel + ":claire" },
@@ -92,6 +104,16 @@ public static class SpeechProviders
                 ? new[] { new BreezeSpeech.Choice("stella", "海星（女声，默认）"), new BreezeSpeech.Choice("tide", "暗潮（男声）") }
                 : new[] { new BreezeSpeech.Choice(DeepSeekModel, "DeepSeek 语音合成（按字符计费）") };
         var list = presets.Concat(options ?? Array.Empty<BreezeSpeech.Choice>()).Where(c => !string.IsNullOrWhiteSpace(c.Id)).DistinctBy(c => c.Id).ToList();
+        if (id == "local")
+        {
+            presets = voices
+                ? new[] { new BreezeSpeech.Choice(LocalDefaultVoice, "loli12-gsv（本地微调 age12，默认）"),
+                    new BreezeSpeech.Choice("huayan", "华妍（Piper CPU 女声，兜底）") }
+                : new[] { new BreezeSpeech.Choice(LocalDefaultModel, "自动调度（voxd 按音色选引擎）"),
+                    new BreezeSpeech.Choice("gsv", "GPT-SoVITS（本地显卡）"),
+                    new BreezeSpeech.Choice("piper", "Piper（CPU 实时轻量）") };
+            list = presets.Concat(options ?? Array.Empty<BreezeSpeech.Choice>()).Where(c => !string.IsNullOrWhiteSpace(c.Id)).DistinctBy(c => c.Id).ToList();
+        }
         if (!list.Any(c => c.Id == selected)) list.Add(new(selected, "已保存的自定义" + (voices ? "音色" : "模型")));
         return list.ToArray();
     }
@@ -109,6 +131,22 @@ public static class SpeechProviders
     public static HttpRequestMessage CreateRequest(string id, string key, string model, string voice, string text, string instructions)
     {
         Get(id);
+        // 本地 voxd 合成服务：POST /v1/speak/file 直接返回普通 WAV，无需 API Key。
+        if (id == "local")
+        {
+            if (string.IsNullOrWhiteSpace(text) || text.Length > 4000) throw new ArgumentException("本地语音请输入 1～4000 字");
+            var body = new Dictionary<string, object> {
+                ["text"] = text,
+                ["voice"] = string.IsNullOrWhiteSpace(voice) ? LocalDefaultVoice : voice.Trim(),
+                ["format"] = "wav", ["sr"] = 24000, ["cache"] = true
+            };
+            string engine = (model ?? "").Trim();
+            if (engine.Length > 0 && engine != LocalDefaultModel) body["engine"] = engine;
+            var localRequest = new HttpRequestMessage(HttpMethod.Post, LocalBaseUrl + "/v1/speak/file")
+                { Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json") };
+            if (!string.IsNullOrWhiteSpace(key)) localRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key.Trim());
+            return localRequest;
+        }
         if (id == "breezeblue") return BreezeSpeech.CreateRequest(key, model, voice, text, instructions);
         // DeepSeek：POST /v1/tools/tts，没有 model 参数，音色用 voice_id，直接回 audio/wav。
         // 放在通用校验之前：它不需要 model，音色留空时退回默认 stella，不该被"请选择模型和音色"拦掉。
@@ -158,13 +196,20 @@ public static class SpeechProviders
         Get(id);
         if (id == "breezeblue") { await BreezeSpeech.Generate(key, model, voice, text, instructions, file, ct, metrics, limit, transport); return; }
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(limit ?? TimeSpan.FromSeconds(20));
+        timeout.CancelAfter(limit ?? TimeSpan.FromSeconds(id == "local" ? 60 : 20));
         using var owned = transport == null ? Client() : null;
         metrics ??= new(); var clock = Stopwatch.StartNew(); bool created = false;
         try {
             using var request = CreateRequest(id, key, model, voice, text, instructions);
             using var response = await (transport ?? owned).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             metrics.HeadersMs = clock.ElapsedMilliseconds; metrics.HttpStatus = (int)response.StatusCode;
+            if (id == "local" && (!response.IsSuccessStatusCode || response.StatusCode == System.Net.HttpStatusCode.Accepted))
+            {
+                string detail = "";
+                try { detail = Encoding.UTF8.GetString(await Read(response, 2048, timeout.Token)); } catch { }
+                if (detail.Length > 200) detail = detail.Substring(0, 200);
+                throw new HttpRequestException("本地语音接口 HTTP " + (int)response.StatusCode + (detail.Length > 0 ? "：" + detail : ""), null, response.StatusCode);
+            }
             if (!response.IsSuccessStatusCode || response.StatusCode == System.Net.HttpStatusCode.Accepted)
                 throw new HttpRequestException(Get(id).Name + " HTTP " + (int)response.StatusCode + "：请检查 Key、余额、模型和音色", null, response.StatusCode);
             var audio = await Read(response, id == "minimax" ? 34 * 1024 * 1024 : 16 * 1024 * 1024, timeout.Token);
@@ -176,7 +221,7 @@ public static class SpeechProviders
             }
             // DeepSeek 回的是流式 WAV：RIFF 和 data 的长度字段是 0xFFFFFFFF 占位，
             // 和实际数据长度对不上，统一在这里按真实字节数改写。
-            if(id == "siliconflow" || id == "deepseek") DownloadedWave.FinalizeHeader(audio);
+            if(id == "siliconflow" || id == "deepseek" || id == "local") DownloadedWave.FinalizeHeader(audio);
             timeout.Token.ThrowIfCancellationRequested();
             using (var output = new FileStream(file, FileMode.CreateNew, FileAccess.Write)) {
                 created = true; await output.WriteAsync(audio, timeout.Token);
@@ -185,7 +230,7 @@ public static class SpeechProviders
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) {
             if (created) File.Delete(file);
-            throw new TimeoutException(Get(id).Name + " 语音合成超时，尚未开始微信录音");
+            throw new TimeoutException((id == "local" ? "本地语音合成" : Get(id).Name + " 语音合成") + "超时，尚未开始微信录音");
         }
         catch { if (created) File.Delete(file); throw; }
         finally { metrics.RequestMs = clock.ElapsedMilliseconds; }
@@ -195,6 +240,31 @@ public static class SpeechProviders
     {
         Get(id);
         if (id == "breezeblue") return await BreezeSpeech.Catalog(key, voices, search, ct);
+        if (id == "local")
+        {
+            if (!voices) return Choices(id, null, "", false);
+            using var localTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct); localTimeout.CancelAfter(TimeSpan.FromSeconds(8));
+            using var localOwned = transport == null ? Client() : null;
+            using var localRequest = new HttpRequestMessage(HttpMethod.Get, LocalBaseUrl + "/v1/voices");
+            if (!string.IsNullOrWhiteSpace(key)) localRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key.Trim());
+            using var localResponse = await (transport ?? localOwned).SendAsync(localRequest, HttpCompletionOption.ResponseHeadersRead, localTimeout.Token);
+            if (!localResponse.IsSuccessStatusCode) throw new HttpRequestException("本地语音 HTTP " + (int)localResponse.StatusCode, null, localResponse.StatusCode);
+            using var localJson = JsonDocument.Parse(await Read(localResponse, 4 * 1024 * 1024, localTimeout.Token));
+            var localList = new List<BreezeSpeech.Choice>();
+            string localDefault = localJson.RootElement.TryGetProperty("default", out var dv) ? dv.GetString() : "";
+            if (localJson.RootElement.TryGetProperty("voices", out var voiceArr) && voiceArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var entry in voiceArr.EnumerateArray())
+                {
+                    string vid = entry.GetProperty("id").GetString();
+                    string label = vid == localDefault ? vid + "（默认）" : vid;
+                    if (entry.TryGetProperty("needs", out var needs) && needs.ValueKind == JsonValueKind.Array && needs.GetArrayLength() > 0)
+                        label += "（需额外云端配置）";
+                    localList.Add(new(vid, label));
+                }
+            }
+            return Choices(id, localList, localDefault, true).Where(c => string.IsNullOrWhiteSpace(search) || (c.Name ?? "").Contains(search, StringComparison.OrdinalIgnoreCase) || c.Id.Contains(search, StringComparison.OrdinalIgnoreCase)).ToArray();
+        }
         // DeepSeek 只有 stella / tide 两个固定音色，没有目录接口，别去联网问。
         if (id == "deepseek") return Choices(id, null, "", voices);
         if (id == "minimax" && !voices) return Choices(id, null, "", false);
@@ -234,6 +304,28 @@ public static class SpeechProviders
     public static async Task<BreezeSpeech.KeyCheck> CheckKey(string id, string key, CancellationToken ct, HttpClient transport = null)
     {
         Get(id);
+        if (id == "local")
+        {
+            try
+            {
+                using var localTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct); localTimeout.CancelAfter(TimeSpan.FromSeconds(8));
+                using var localOwned = transport == null ? Client() : null;
+                using var probe = new HttpRequestMessage(HttpMethod.Get, LocalBaseUrl + "/v1/health");
+                using var response = await (transport ?? localOwned).SendAsync(probe, HttpCompletionOption.ResponseHeadersRead, localTimeout.Token);
+                if (!response.IsSuccessStatusCode) return new(false, "本地语音服务返回 HTTP " + (int)response.StatusCode);
+                using var json = JsonDocument.Parse(await Read(response, 1024 * 1024, localTimeout.Token));
+                string loadedNames = "";
+                if (json.RootElement.TryGetProperty("engines", out var eng) && eng.ValueKind == JsonValueKind.Array)
+                    foreach (var item in eng.EnumerateArray())
+                        if (item.TryGetProperty("loaded", out var loaded) && loaded.ValueKind == JsonValueKind.True)
+                            loadedNames += (loadedNames.Length > 0 ? ", " : "") + (item.GetProperty("name").GetString() ?? "");
+                return loadedNames.Length > 0
+                    ? new(true, "本地语音服务在线，已就绪引擎：" + loadedNames + "（本地合成免费，无需 API Key）")
+                    : new(false, "本地语音服务在线但尚未加载引擎，请确认 GPT-SoVITS 或 Piper 已启动");
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return new(false, "连接本地语音服务超时"); }
+            catch { return new(false, "未连接到本地语音服务（" + LocalBaseUrl + "）：请先启动 voxd 服务与 GPT-SoVITS"); }
+        }
         if (id == "breezeblue") return await BreezeSpeech.CheckKey(key, ct, transport);
         if (string.IsNullOrWhiteSpace(key)) return new(false, "请先填写 " + Get(id).Name + " Key");
         try {

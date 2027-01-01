@@ -651,15 +651,32 @@ class Harness:
                  'env': [{'name': key, 'value': value}
                          for key, value in dict(self.tools, WEBRIGE_TOOL_SCOPE=scope).items()]}]
 
-    def vision_model(self, options, model_choice):
-        selected_provider, _ = selected_model(model_choice)
-        if selected_provider and selected_provider != self.provider:
-            return ''
-        available = {selected_model(option['id']): option['id'] for option in choices(config_option(options, 'model'))}
-        for model in ('deepseek-flash', 'deepseek-v4-flash-vision-exp'):
-            if choice := available.get((self.provider, model)):
-                return choice
-        return ''
+    def vision_candidates(self, options, model_choice, configured):
+        """同一 provider 下，DSH 配置里声明了 image 输入的候选模型。
+
+        不再只认 DeepSeek 账号登录的 provider：任何 provider 只要在 DSH
+        配置的 input 列表里声明了 image，其模型就可以作为看图候选。
+        实际的图片直传能力仍以 ACP initialize 的 promptCapabilities.image
+        为准 —— 切换候选后再核对 self.client.inline_images。
+        """
+        supported = set()
+        providers = self.model_profile.get('providers') or {}
+        for provider, info in providers.items():
+            models = (info or {}).get('models') or []
+            if isinstance(models, dict):
+                models = models.values()
+            for entry in models:
+                if isinstance(entry, dict) and entry.get('id') and 'image' in (entry.get('input') or []):
+                    supported.add((str(provider), str(entry['id'])))
+        for name in ('deepseek-flash', 'deepseek-v4-flash-vision-exp'):
+            supported.add((self.provider, name))
+        selected = selected_model(model_choice)
+        if not selected[0]:
+            selected = configured
+        return [option['id'] for option in choices(config_option(options, 'model'))
+                if selected_model(option['id']) in supported
+                and selected_model(option['id'])[0] == selected[0]
+                and selected_model(option['id']) != selected]
 
     def open_session(self, identifier, workspace, mcp):
         params = {'cwd': workspace, 'mcpServers': mcp}
@@ -700,24 +717,36 @@ class Harness:
             configured = self.configured_route(settings)
             requested = model or next((option['id'] for option in choices(config_option(options, 'model'))
                                        if selected_model(option['id']) == configured), '')
-            vision = (self.vision_model(options, model) if configured[0] == self.provider
-                      and any(images.values()) and not self.client.inline_images else '')
-            if vision:
+            vision = ''
+            candidates = (self.vision_candidates(options, model, configured)
+                          if any(images.values()) and not self.client.inline_images else [])
+            if candidates:
                 self.client.call('session/close', {'sessionId': identifier})
                 self.loaded.pop(identifier, None)
-                try:
-                    self.ensure(dict(settings, modelChoice=vision), system)
+                switched = ''
+                for candidate in candidates:
+                    try:
+                        self.ensure(dict(settings, modelChoice=candidate), system)
+                    except (AcpError, OSError):
+                        continue
                     if self.client.inline_images:
-                        requested = vision
-                        self.on_event('log', stage='image', status='vision_route',
-                                      message='在当前 Harness 会话使用视觉模型。')
-                    else:
-                        self.ensure(settings, system)
-                except (AcpError, OSError):
+                        switched = candidate
+                        break
+                if switched:
+                    requested = switched
+                    vision = switched
+                    self.on_event('log', stage='image', status='vision_route',
+                                  message='在当前 Harness 会话使用视觉模型。')
+                else:
                     self.ensure(settings, system)
                     self.on_event('log', stage='image', status='vision_unavailable',
-                                  message='当前 Harness 账号暂时没有可用的图片输入。')
-                _, options = self.open_session(identifier, workspace, mcp)
+                                  message='当前模型和同一路线的候选模型都没有可用的图片输入。')
+                # ensure() may replace the ACP process while probing a vision
+                # candidate. The old identifier belongs to the closed process
+                # and cannot be resumed in the new one.
+                identifier, options = self.open_session(None, workspace, mcp)
+                if switched:
+                    remember(stamp, identifier)
             verified = self.select_config(identifier, options, requested)
             effort = reasoning or self.default_effort(
                 selected_model(requested), config_option(verified, 'reasoning_effort', 'thought_level'))

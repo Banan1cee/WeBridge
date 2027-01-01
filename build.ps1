@@ -1,4 +1,4 @@
-﻿param(
+param(
     [Parameter(Mandatory = $true)] [string] $Output,
     [Parameter(Mandatory = $true)] [string] $InnoCompiler,
     [string] $TransportRoot = 'E:\WhaleGirl',
@@ -56,7 +56,7 @@ try {
         Get-ChildItem -LiteralPath (Join-Path $bridgeSource $folder) -File |
             Where-Object Name -ne 'visual_reply.py' | Copy-Item -Destination $targetFolder
     }
-    foreach ($filename in @('webridge.py','bridge_entry.py','acp_client.py','codex_client.py','conversation.py','delivery_status.py','media_features.py','harness_permissions.mjs','harness_models.cjs','group_behavior.py','computer_tasks.py',
+    foreach ($filename in @('webridge.py','bridge_entry.py','folder_autosave.py','acp_client.py','codex_client.py','conversation.py','delivery_status.py','media_features.py','harness_permissions.mjs','harness_models.cjs','group_behavior.py','computer_tasks.py',
         'engines.py','desktop_client.py','scoped_agent.py','attachments.py','file_requests.py','wechat_tools.py','wechat_accounts.py','diagnostics.py','persona_engine.py','document_ops.py','image_ocr.py','reply_format.py','Theme.xaml','WeBridge.ico','WeBridge.exe.config')) {
         Copy-Item -LiteralPath $filename -Destination $stageRoot
     }

@@ -21,6 +21,7 @@ public sealed class AutoVoiceSettings
     public string Device { get; set; } = "";
     public string Instructions { get; set; } = "";
     public string RecordingHotkey { get; set; } = "Ctrl+Alt";
+    public string LoopbackCapture { get; set; } = "";
     public double SynthTimeoutSec { get; set; } = 85;
     private static string SettingsPath(string root) => Path.Combine(root, "data", "voice-send.json");
     public static AutoVoiceSettings Load(string root) => JsonSerializer.Deserialize<AutoVoiceSettings>(File.ReadAllText(SettingsPath(root)));
@@ -62,6 +63,21 @@ public static class AutoVoiceWorker
     public sealed record Go(string Chat);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int command);
+    [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint attach, uint attachTo, bool attachState);
+    static void ForceForeground(IntPtr hwnd) {
+        IntPtr prev = GetForegroundWindow();
+        uint tPrev = GetWindowThreadProcessId(prev, IntPtr.Zero);
+        uint tTarget = GetWindowThreadProcessId(hwnd, IntPtr.Zero);
+        uint cur = GetCurrentThreadId();
+        AttachThreadInput(cur, tPrev, true);
+        AttachThreadInput(cur, tTarget, true);
+        try { ShowWindow(hwnd, 9); BringWindowToTop(hwnd); SetForegroundWindow(hwnd); }
+        finally { AttachThreadInput(cur, tPrev, false); AttachThreadInput(cur, tTarget, false); }
+    }
     public static bool ValidPath(string root, string file)
     {
         var dir=Path.GetFullPath(Path.Combine(root,"data","voice-send-jobs"));
@@ -96,12 +112,12 @@ public static class AutoVoiceWorker
             var go=JsonSerializer.Deserialize<Go>(File.ReadAllText(path+".go"));
             if(!AutoVoiceSettings.Load(root).Enabled)throw new Exception("自动语音已关闭");
             var hwnd=(IntPtr)job.Hwnd;
-            ShowWindow(hwnd,9);SetForegroundWindow(hwnd);await Task.Delay(200,cancel.Token);
+            ForceForeground(hwnd);await Task.Delay(250,cancel.Token);if(GetForegroundWindow()!=hwnd){ForceForeground(hwnd);await Task.Delay(250,cancel.Token);}
             var target=VoiceSendEngine.Capture(shortcut.Label);
             if(target.Hwnd!=hwnd||target.Chat!=go.Chat)throw new Exception("目标窗口或会话校验失败");
             // From here on, failure is uncertain: never automatically send text again.
             recording=true;
-            await VoiceSendEngine.Play(audio,settings.Device,target,cancel.Token,shortcut.Label);
+            await VoiceSendEngine.Play(audio,settings.Device,target,cancel.Token,shortcut.Label,settings.LoopbackCapture);
             File.WriteAllText(path+".result",JsonSerializer.Serialize(new {Status="sent_unconfirmed",metrics.RequestMs,metrics.HeadersMs,metrics.HttpStatus}));
             return 0;
         }

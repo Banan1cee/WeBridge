@@ -1,13 +1,104 @@
 ## Summary
-- **Voice:** add local voxd voice provider, recording shortcut, and playback-safe device switching
-- **Image recognition:** use only explicit UIA Save As / saved-folder imports; never read media keys, decrypt the media cache, or take desktop screenshots
-- **Risk governance:** image-save failures are logged with a reason and routed to a non-fabricating “没看清/阿巴阿巴” reply instead of guessing
-- **Affinity:** add isolated per-account/per-group/per-sender goodwill scoring, conservative positive/negative rules, refusal behavior, and group-context addressing
-- add build integration
 
-## Validation
-- Python test suite: 97 passed, 2 skipped (before this saved-image-only follow-up)
-- Python compile/import checks passed
-- .NET 10 voice worker build passed with 0 warnings and 0 errors
+本 PR 不是单点修复，而是一次完整的 WeBridge 本地能力与风险治理更新，包含四个相互配合的部分：
 
-The implementation is based on the issue discussion and is ready for review.
+1. **语音能力**：接入本地 voxd provider、录音快捷方式和播放设备切换保护。
+2. **识图能力**：改成“显式另存后识别”路线，只使用用户明确保存到本地的图片。
+3. **风险治理**：识图失败必须可见、可追溯、不可编造；失败时给出自然的装傻回复。
+4. **群聊好感度**：新增隔离的群聊关系分数模块，控制称呼、负面反馈和拒答行为。
+
+## 1. 语音
+
+- 增加本地 voxd 语音 provider。
+- 增加录音快捷操作。
+- 播放前后校验当前设备，避免设备切换期间误播、错播或静默失败。
+- 保留现有语音转写和语音回复链路，未改变私聊/群聊的授权边界。
+
+## 2. 识图路线：只走“另存”
+
+### 背景
+
+旧路线依赖微信媒体缓存和解密密钥；密钥适配会随微信版本变化，且需要读取客户端媒体缓存。失败后还会尝试读取桌面预览/截图，存在窗口遮挡、会话错位、取到错误图片等问题。
+
+### 新路线
+
+- 图片消息不再调用原生媒体下载/解密流程。
+- 不再读取媒体密钥、扫描密钥、安装图片密钥兼容层或从加密缓存还原图片。
+- 不再调用桌面截图/预览兜底。
+- 直接图片消息由 `folder_autosave.py` 接管：
+  - 在当前已打开的微信会话中，用受限 UIA 操作执行“另存”；
+  - 不擅自切换到其它会话；
+  - 对同一发送者的短时间图片 burst 合并，最多处理 4 张；
+  - 用户发送“看图”时，只扫描看图文件夹中最近保存且未重复处理的图片；
+  - 复制到 WeBridge 私有媒体目录后，再交给现有 vision API 识别。
+- 引用图片只尝试当天、当前会话中的明确目标；跨天图片不自动翻历史或乱动桌面，提示用户手动保存到看图文件夹。
+- 删除了 UIA 另存失败后调用 `get_attachment(..., 'image')` 的旧回退，避免从后门重新启用媒体密钥路线。
+
+### 为什么这样改
+
+这是用少量操作成本换取更清晰的来源边界：模型只会看到用户明确另存/复制的文件，不会把缓存残片、错误窗口或其它会话画面当成用户发来的图片。
+
+## 3. 风险治理与失败行为
+
+- 识图失败不再静默吞掉，也不再假装已经看到了图片。
+- 失败原因写入消息级 `_media_fail` 和 `imageNote`，并在传输日志中按消息 ID 节流记录。
+- 失败原因包括：
+  - 当前会话不匹配；
+  - 图片不在当前可见范围；
+  - 右键另存未完成；
+  - 文件夹没有新图片；
+  - 文件复制失败；
+  - 引用图片跨天或数据库中找不到唯一原消息。
+- 失败消息会交给模型生成自然回复，明确禁止编造画面内容，可使用“没取到图/没看清/阿巴阿巴”式装傻语气，并建议用户重新发送或保存到看图文件夹。
+- 识图链路不改变微信发送权限，也不绕过账号、窗口归属或群聊授权检查。
+
+## 4. 群聊好感度模块
+
+- 新增 `affinity.py`，以 `(account, chat, sender)` 为主键隔离数据，防止账号、群或成员之间串线。
+- 规则保守匹配：感谢/夸奖增加分数，明确辱骂/攻击降低分数，求饶/认错可从负分恢复。
+- 分数限制在 `-999..100`，并映射为 `normal / buddy / spoiled / couple` 四个阶段。
+- 负分会增加拒答概率；每次只抽签一次，先更新分数再决定是否拒答，避免同一条消息重复抽签。
+- 正分/负分的称呼和行为只注入群聊上下文；私聊不会创建群聊好感度记录。
+- 负面关系触发时使用短的“你很烦”式回复，不把内部分数、数据库字段或规则泄露给群成员。
+- 群聊现有的 @、引用、静默、冷却、配额和主人权限判断仍先执行，好感度不会扩大原有授权范围。
+
+## 5. 关键文件
+
+- `bridge_entry.py`：阻断图片的旧媒体附件入口，让 FolderAutosave 成为唯一图片来源。
+- `transport-source/bridge/receiver_mixin.py`：关闭媒体密钥读取、缓存解密和桌面截图识图；保留可审计的失败记录。
+- `folder_autosave.py`：手动看图、图片 burst、引用图片的 UIA 另存与本地导入。
+- `affinity.py`：好感度规则、分数、拒答概率和 SQLite 表。
+- `group_behavior.py`：将好感度接入群聊决策和上下文。
+- `conversation.py`：负面关系的最终短回复行为。
+- `verify.py`：更新图片路径回归断言，确认不调用 `download_image` 或截图兜底。
+- `docs/cases/2027-01-02-local-voice-safe-image-affinity.md`：本次改动的完整逻辑、风险、验证和回滚记录。
+
+## 6. 验证
+
+- Python 编译检查：通过。
+- 好感度测试：`test_affinity.py`，**6 passed**。
+- 原有 Python 基线：**97 passed，2 skipped**。
+- 聚焦回归：群聊、电脑任务、模型、工作区和 WorkBuddy 测试大部分通过；其中 `test_safe_process_count_example_uses_verified_local_result` 因测试环境缺少 `psutil` 报环境错误，不是本次代码失败。
+- .NET 10 voice worker：**0 warnings，0 errors**。
+- PR 当前没有 GitHub CI 检查记录，后续由仓库 CI/维护者环境继续验证。
+
+## 7. 风险、取舍与回滚
+
+### 取舍
+
+- 继续使用媒体密钥/缓存解密：图片命中率高，但依赖微信内部实现，升级易坏，客户端风险特征更敏感。
+- 继续使用桌面截图：不需要密钥，但可能截错窗口、错会话或遮挡内容。
+- 本 PR 选择显式另存：需要微信会话处于可操作状态，但来源最明确、失败可解释、不会把错误画面交给模型。
+
+### 回滚
+
+回滚本 PR 提交即可恢复上一版代码；不删除用户配置、会话数据库或已保存图片文件。
+
+## Review checklist
+
+- [ ] 图片消息不调用媒体密钥、缓存解密或 `download_image`。
+- [ ] 图片消息不调用 `image_ui_fallback`/桌面截图。
+- [ ] UIA 只在当前会话执行受限“另存”，不擅自切换会话。
+- [ ] 另存失败有日志、消息级原因和非编造回复。
+- [ ] 好感度按账号/群/发送者隔离，私聊不写群聊记录。
+- [ ] 语音、识图、风险治理、好感度四部分均有对应测试或验证记录。

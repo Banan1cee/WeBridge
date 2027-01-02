@@ -432,6 +432,7 @@ internal sealed partial class WorkspaceWindow
         var provider = new ComboBox();
         provider.Items.Add(Choice("deepseek", "DeepSeek")); provider.Items.Add(Choice("breezeblue", "BreezeBlue"));
         provider.Items.Add(Choice("minimax", "MiniMax")); provider.Items.Add(Choice("siliconflow", "硅基流动"));
+        provider.Items.Add(Choice("local", "本地语音 voxd（免费·无需 Key）"));
         Pick(provider, Text(reply, "Provider", "deepseek"));
         chance.ToolTip="明确要求语音时也会发送";
         speech.Children.Add(Fields("合成服务商",provider,"自动语音概率（0–100%）",chance));
@@ -453,9 +454,9 @@ internal sealed partial class WorkspaceWindow
         Field(speech, "合成专用 API Key", ttsKey);
         voiceDevicePicker = new ComboBox();
         FillVoicePicker(voiceDevicePicker, voiceDevices, Text(reply, "Device"));
-        Field(speech, "虚拟声卡的播放设备", voiceDevicePicker);
+        Field(speech, "播放设备（虚拟声卡或当前扬声器，配合立体声混音）", voiceDevicePicker);
         var shortcut = new ComboBox { IsEditable = true };
-        foreach (string key in new[] { "Ctrl+Alt", "Ctrl+Shift", "Alt+Shift" }) shortcut.Items.Add(Choice(key, key));
+        foreach (string key in new[] { "右 Alt", "Ctrl+Alt", "Ctrl+Shift", "Alt+Shift" }) shortcut.Items.Add(Choice(key, key));
         Pick(shortcut, Text(reply, "RecordingHotkey", "Ctrl+Alt"));
         shortcut.Text = Text(reply, "RecordingHotkey", "Ctrl+Alt");
         Field(speech, "微信发语音快捷键", shortcut);
@@ -470,7 +471,7 @@ internal sealed partial class WorkspaceWindow
             instructions.Text = Text(selected, "Instructions");
         };
         Field(speech, "音色表达提示词（服务商支持时使用）", instructions);
-        speech.Children.Add(Label("把微信的麦克风设为对应的虚拟声卡录制端。", 12, false, "#52686B"));
+        speech.Children.Add(Label("用虚拟声卡时把微信麦克风设为该录制端；没有虚拟声卡时把播放设备选扬声器、微信麦克风选立体声混音。", 12, false, "#52686B"));
         speech.Children.Add(Gap(10));
         voiceStatus = Label("", 12, false, "#52686B");
         speech.Children.Add(Row(Action("保存语音发送设置", delegate
@@ -480,7 +481,7 @@ internal sealed partial class WorkspaceWindow
                 string id = Selected(provider);
                 string keyfile = Path.Combine(state, "transport", "data", id == "breezeblue" ? "voice-send-breeze.key" : "voice-send-" + id + ".key");
                 if (enabled.IsChecked == true && Selected(voiceDevicePicker).Length == 0) { voiceStatus.Text = "请选择虚拟声卡播放设备。"; return; }
-                if (enabled.IsChecked == true && String.IsNullOrEmpty(ttsKey.Password) && !File.Exists(keyfile)) { voiceStatus.Text = "请填写合成专用 API Key。"; return; }
+                if (enabled.IsChecked == true && id != "local" && String.IsNullOrEmpty(ttsKey.Password) && !File.Exists(keyfile)) { voiceStatus.Text = "请填写合成专用 API Key。"; return; }
                 SaveVoiceKey(keyfile, ttsKey);
                 string model = Selected(voiceModelPicker);
                 string tone = Selected(voiceTonePicker);

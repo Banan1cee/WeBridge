@@ -101,6 +101,12 @@ class WeBridge(BridgeRuntime):
         self.uia_activity = threading.Event()
         self.retry_wake = threading.Event()
         self.post_lock = threading.Lock()
+        self.folder_autosave = None
+        try:
+            from folder_autosave import FolderAutosave
+            self.folder_autosave = FolderAutosave(self)
+        except Exception as exc:
+            bridge.log('folderImage init failed: %s' % type(exc).__name__)
         threading.Thread(target=self.retry_pending, daemon=True, name='wechat-inbox').start()
         threading.Thread(target=self.backfill_history, daemon=True, name='wechat-history').start()
         def file_chats():
@@ -214,6 +220,13 @@ class WeBridge(BridgeRuntime):
     def get_attachment(self, msg, kind):
         from receiver_mixin import run_media_with_timeout
 
+        # Image understanding is intentionally saved-image-only.  Do not fall
+        # back to encrypted media-cache reads, key discovery, or screenshots.
+        # The folder_autosave hook owns the explicit UIA Save As route.
+        if kind == 'image':
+            bridge.log('图片附件跳过媒体缓存：仅允许另存到看图文件夹后识别')
+            return None
+
         cache = DATA / 'media-cache'
         digest = sha256(repr((self.db.wxid, msg['username'], msg.get('shard'), msg['local_id'])).encode()).hexdigest()
         dest = make_directory(cache / digest)
@@ -309,6 +322,34 @@ class WeBridge(BridgeRuntime):
         return self.get_attachment(dict(username=chat, local_id=rows[0]['local_id'],
                                         shard=rows[0]['shard'], quoted=True), 'image')
 
+    def quoted_emoji(self, chat, quoted):
+        """A quoted sticker only carries its md5 in the quote XML.
+
+        Try the local sticker cache first. If the picture isn't cached, look for
+        the original sticker message in the same chat (it has cdnurl + aeskey)
+        and fetch its preview the same way a directly received sticker is read.
+        """
+        from emoji_vision import attributes, load_preview
+        attrs = attributes(quoted)
+        digest = attrs.get('md5', '').lower()
+        if not digest:
+            return None
+        preview = load_preview(self.db.account_dir, quoted, allow_network=False)
+        if preview is not None:
+            return preview
+        try:
+            rows = self.db.get_messages(chat, limit=300) or []
+        except (OSError, RuntimeError, ValueError, sqlite3.Error):
+            rows = []
+        for row in reversed(rows):
+            text = str(row.get('content') or '')
+            if digest in text.lower() and 'cdnurl' in text:
+                try:
+                    return load_preview(self.db.account_dir, text, allow_network=True)
+                except (OSError, RuntimeError, ValueError):
+                    return None
+        return None
+
     def forward(self, msg, chat, sender, pat_event=None):
         from receiver_mixin import parse_quote_content, quote_content_text
 
@@ -348,15 +389,21 @@ class WeBridge(BridgeRuntime):
                         self.recent_images.items.pop(image_key, None)
                 if kind == 'image' and mention_required:
                     msg = dict(msg, passive_image=True)
-                try:
-                    attachment = self.get_attachment(msg, kind)
-                except (OSError, RuntimeError, ValueError):
+                # Images are handled by FolderAutosave below.  Calling the
+                # generic attachment reader here would re-enable the old
+                # media-key/decrypt route before the safe Save As hook runs.
+                if kind == 'image' and getattr(self, 'folder_autosave', None) is not None:
                     attachment = None
+                else:
+                    try:
+                        attachment = self.get_attachment(msg, kind)
+                    except (OSError, RuntimeError, ValueError):
+                        attachment = None
                 if attachment:
                     content = '收到微信' + ('图片' if kind == 'image' else '文件') + '附件。'
                 else:
                     print('WEBRIDGE: 附件读取未完成，请确认微信已下载对应消息。', flush=True)
-                    if mention_required and kind != 'file':
+                    if mention_required and kind not in ('file', 'image'):
                         return
                     content = '微信收到了附件消息，但没有取得文件。请在电脑微信完成下载，再引用原消息追问。'
             elif msg.get('type') == '语音':
@@ -369,7 +416,12 @@ class WeBridge(BridgeRuntime):
                     return
                 folder = STATE / 'stickers' / '收到的表情包'
                 save = lambda raw, fmt: save_original(str(folder), raw, fmt)
-                preview = load_preview(self.db.account_dir, msg.get('content'), allow_network=False,
+                # Animation stickers often are not in the local Emoticon cache
+                # yet.  The parser only permits trusted *.tc.qq.com URLs and
+                # verifies the MD5 after download, so use the same bounded
+                # network fallback as quoted stickers instead of dropping the
+                # message immediately.
+                preview = load_preview(self.db.account_dir, msg.get('content'), allow_network=True,
                                        on_original=save if collect else None)
                 if not recognize:
                     return
@@ -429,6 +481,21 @@ class WeBridge(BridgeRuntime):
             except (OSError, RuntimeError, ValueError, sqlite3.Error):
                 attachment = None
             content = quote_content_text(quote, None if attachment else '')
+        if (quote and quote[3] is None and allowed and (not mention_required or mention)
+                and '<emoji' in (quote[1] or '').lower()):
+            preview = None
+            try:
+                preview = self.quoted_emoji(chat, quote[1])
+            except (OSError, RuntimeError, ValueError, sqlite3.Error):
+                preview = None
+            if preview:
+                kind = 'image'
+                target = make_directory(DATA / 'media-cache' / sha256(preview[0]).hexdigest()) / '表情.png'
+                target.write_bytes(preview[0])
+                attachment = {'path': str(target), 'name': target.name}
+                content = '（引用了%s发来的表情）%s' % (quote[0] or '对方', quote[2])
+            else:
+                content = '（引用了%s发来的表情，但这张表情的图片没有取到）%s' % (quote[0] or '对方', quote[2])
         image_followup = False
         if (allowed and not kind and not quote and not pat_event and msg.get('type') == '文本'
                 and (not mention_required or mention) and hasattr(self, 'recent_images')):
@@ -458,6 +525,15 @@ class WeBridge(BridgeRuntime):
                 parsed_names = bridge.mention.analyze(addressed_text, names, payload['chat_title'])
                 payload['mentioned_names'] = parsed_names['mentioned_names']
             payload['self_names'] = [name for name in names if name not in own_ids][:30]
+        fa = getattr(self, 'folder_autosave', None)
+        if fa is not None:
+            try:
+                if fa.handle_forward(msg, chat, sender, kind, quote, attachment, bool(allowed),
+                                     mention_required, bool(mention), image_followup, route_probe,
+                                     pat_event, payload, locals().get('parsed'), locals().get('previous')):
+                    return
+            except Exception as exc:
+                bridge.log('folderImage hook failed: %s' % type(exc).__name__)
         if not allowed and (group or chat != sender or chat not in {
                 ((settings.get('approvalContacts') or {}).get(self.db.wxid) or {}).get('id'),
                 (settings.get('approvalContact') or {}).get('id')}):

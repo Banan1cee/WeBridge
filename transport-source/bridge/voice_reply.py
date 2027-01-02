@@ -41,7 +41,7 @@ def _send_slot(lock, check):
     finally:
         lock.release()
 
-REQUEST = re.compile(r"(?:发|来|说|讲|回复)(?:给我|个|一条|一句|句|段|一段|条|一下|点|一段话|个回复|次|一)?\s*语音|用语音(?:回|说|讲)|语音(?:回我|回复|说一句)")
+REQUEST = re.compile(r"(?:发|来|说|讲|回复)(?:给我|个|一条|一句|句|段|一段|条|一下|点|一段话|个回复|次|一)?\s*语音|用语音(?:回|说|讲|唱)|语音(?:回我|回复|说一句)|(?:给我|为我)?唱(?:歌|曲|两句|几句|一句|一首|一段|个|首|段)")
 NEGATIVE = re.compile(r"不要|别(?:再)?|不想|不用|不能|怎么|如何|他说|她说|有人说|关闭|取消|[\"“”‘’]")
 
 def requested(text):
@@ -72,14 +72,7 @@ def choose(config, incoming, is_group, rng, log=None):
         return decision(False, 'user_requested_text')
     if requested(incoming):
         return decision(True, 'explicit_voice_request')
-    try:
-        chance = float(config.get("Probability", 0))
-    except (TypeError, ValueError):
-        return decision(False, 'invalid_probability')
-    if not math.isfinite(chance) or not 0 < chance <= 100:
-        return decision(False, 'probability_disabled_or_invalid')
-    selected = rng() < chance / 100
-    return decision(selected, 'probability_hit' if selected else 'probability_miss')
+    return decision(False, 'not_explicit_voice_request')
 
 def deliver(root, text, hwnd, prepare, log, allow_foreground=None, cancelled=None, outcome=None, send_lock=None):
     """Synthesize first; only touch WeChat once the worker reports ready.

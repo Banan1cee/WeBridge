@@ -9,6 +9,7 @@ import math
 import random
 import re
 import time
+import affinity
 
 
 DEFAULTS = dict(mode='named', chance=6, masterAlwaysReply=True, guardOwner=True,
@@ -254,6 +255,7 @@ class GroupLedger:
 
     def __init__(self, db):
         self.db = db
+        affinity.ensure_table(db)
         db.executescript('''
             CREATE TABLE IF NOT EXISTS group_activity(
                 account TEXT, chat TEXT, data TEXT NOT NULL, PRIMARY KEY(account, chat));
@@ -371,6 +373,21 @@ class GroupConversations:
             prior = dict(state)
             reason = decide(p, state, sender, own_text, now=now, at=at, quote=quote,
                             names=names, others=others, follow=follow)
+            # Affinity is deliberately evaluated only after the existing target
+            # decision. Ordinary group chatter and private chats never touch it.
+            if reason and reason not in ('dismiss', 'bare'):
+                result = affinity.update(self.store.db, account, chat, sender, own_text, now)
+                details['affinity'] = result['score']
+                details['affinityMode'] = result['mode']
+                details['affinityAddress'] = result['address']
+                details['affinityEvent'] = result['event']
+                details['affinityRefusalRate'] = result['refusal_rate']
+                if result['refused']:
+                    self.store.mark_decision(account, chat, source)
+                    ledger.save(account, chat, state)
+                    return None
+                if result['score'] < 0:
+                    details['affinityAnnoy'] = True
             if state.get('silent', 0) > prior.get('silent', 0):
                 state['epoch'] = prior.get('epoch', 0) + 1
             if reason and ledger.full(account, chat, p['maxPerMinute'], now):
@@ -457,6 +474,9 @@ class GroupConversations:
     def context(self, settings, row, details):
         """Names and short style cues only. Never add ignored messages as instructions."""
         result = {'reason': details['groupTrigger'], 'quotedBot': bool(details.get('quotedBot'))}
+        if 'affinity' in details:
+            result.update(affinity=details['affinity'], affinityMode=details.get('affinityMode', 'normal'),
+                          affinityAddress=details.get('affinityAddress', ''))
         if details.get('mentionedNames'):
             result['mentions'] = details['mentionedNames']
         if details.get('groupMaster'):

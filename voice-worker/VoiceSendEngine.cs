@@ -48,7 +48,38 @@ public static class VoiceSendEngine
  [StructLayout(LayoutKind.Explicit)] struct UNION {[FieldOffset(0)]public KEY key;[FieldOffset(0)]public MOUSE mouse;}
  [StructLayout(LayoutKind.Sequential)] struct KEY {public ushort vk,scan;public uint flags,time;public UIntPtr extra;}
  [StructLayout(LayoutKind.Sequential)] struct MOUSE {public int x,y;public uint data,flags,time;public UIntPtr extra;}
- static void Key(ushort k,bool up){var a=new[]{new INPUT{type=1,data=new UNION{key=new KEY{vk=k,flags=up?2u:0u}}}};if(SendInput(1,a,Marshal.SizeOf<INPUT>())!=1)throw new Exception("录音按键操作失败，请检查程序权限");}
+ static void Key(ushort k,bool up){uint fl=up?2u:0u;if(k==0xA5||k==0xA4||k==0xA3)fl|=1u;var a=new[]{new INPUT{type=1,data=new UNION{key=new KEY{vk=k,flags=fl}}}};if(SendInput(1,a,Marshal.SizeOf<INPUT>())!=1)throw new Exception("录音按键操作失败，请检查程序权限");}
+ [ComImport, Guid("F8679F50-850A-41CF-9C72-430F290290C8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+ public interface IPolicyConfig {
+  int GetMixFormat(); int GetDeviceFormat(); int ResetDeviceFormat(); int SetDeviceFormat();
+  int GetProcessingPeriod(); int SetProcessingPeriod(); int GetShareMode(); int SetShareMode();
+  int GetPropertyValue(); int SetPropertyValue();
+  int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string wszDeviceId, int role);
+  int SetEndpointVisibility([MarshalAs(UnmanagedType.LPWStr)] string wszDeviceId, bool bVisible);
+ }
+ [ComImport, Guid("870af99c-171d-4f9e-af0d-e63df40c2bc9")] public class PolicyConfigClient {}
+ static string SwitchDefaultCapture(string targetId) {
+  if(string.IsNullOrWhiteSpace(targetId))return null;
+  using var e=new MMDeviceEnumerator();
+  using var cap=e.GetDevice(targetId);
+  if(cap.State!=DeviceState.Active||cap.DataFlow!=DataFlow.Capture)return null;
+  string current=e.GetDefaultAudioEndpoint(DataFlow.Capture,Role.Console).ID;
+  if(string.Equals(current,targetId,StringComparison.OrdinalIgnoreCase))return null;
+  var prev=new Dictionary<int,string>();
+  foreach(int role in new[]{0,1,2}){try{using var d=e.GetDefaultAudioEndpoint(DataFlow.Capture,(Role)role);prev[role]=d.ID;}catch{}}
+  var pc=(IPolicyConfig)new PolicyConfigClient();
+  foreach(var kv in prev){ if(pc.SetDefaultEndpoint(cap.ID,kv.Key)!=0){ foreach(var r in prev){try{pc.SetDefaultEndpoint(r.Value,r.Key);}catch{}} return null; } }
+  // also ensure the loopback capture is not muted and has usable gain
+  try{ if(cap.AudioEndpointVolume.Mute)cap.AudioEndpointVolume.Mute=false; if(cap.AudioEndpointVolume.MasterVolumeLevelScalar<0.95f)cap.AudioEndpointVolume.MasterVolumeLevelScalar=1.0f; }catch{}
+  return string.Join("|",prev.Select(kv=>kv.Key+":"+kv.Value));
+ }
+ static void RestoreDefaultCapture(string token) {
+  if(string.IsNullOrWhiteSpace(token))return;
+  try {
+   var pc=(IPolicyConfig)new PolicyConfigClient();
+   foreach(var part in token.Split('|')){ var idx=part.IndexOf(':'); if(idx<=0)continue; int role=int.Parse(part.Substring(0,idx)); string id=part.Substring(idx+1); pc.SetDefaultEndpoint(id,role); }
+  } catch {}
+ }
  public static bool IsWeChatForeground(){try{GetWindowThreadProcessId(GetForegroundWindow(),out var pid);using var p=Process.GetProcessById((int)pid);return p.ProcessName.Equals("Weixin",StringComparison.OrdinalIgnoreCase)||p.ProcessName.Equals("WeChat",StringComparison.OrdinalIgnoreCase);}catch{return false;}}
  public static string CleanChatName(string name)=>System.Text.RegularExpressions.Regex.Replace((name??"").Trim(),@"(?:(?:长按|按住)鼠标\s*)?语音输入(?:文字)?$","").Trim();
  static string Chat(IntPtr h){var input=AutomationElement.FromHandle(h).FindFirst(TreeScope.Descendants,new PropertyCondition(AutomationElement.AutomationIdProperty,"chat_input_field"));if(input==null||string.IsNullOrWhiteSpace(input.Current.Name))throw new Exception("无法确认当前微信会话");return CleanChatName(input.Current.Name);}
@@ -63,7 +94,12 @@ public static class VoiceSendEngine
   return new Target(h,chat);
  }
  static void Check(Target t){if(GetForegroundWindow()!=t.Hwnd||Chat(t.Hwnd)!=t.Chat)throw new Exception("窗口或会话已变化，取消本次录音");}
- public static async Task Play(string file,string deviceId,Target target,CancellationToken ct,string recordingHotkey="Ctrl+Alt"){
+ public static async Task Play(string file,string deviceId,Target target,CancellationToken ct,string recordingHotkey="Ctrl+Alt",string loopbackCaptureId=null){
+  string prevCapture=target!=null?SwitchDefaultCapture(loopbackCaptureId):null;
+  try { await PlayCore(file,deviceId,target,ct,recordingHotkey); }
+  finally { RestoreDefaultCapture(prevCapture); }
+ }
+ static async Task PlayCore(string file,string deviceId,Target target,CancellationToken ct,string recordingHotkey){
   var shortcut=RecordingShortcut.Parse(recordingHotkey);var held=new List<ushort>();
   ValidateWave(file);using var e=new MMDeviceEnumerator();using var d=e.GetDevice(deviceId);if(d.State!=DeviceState.Active||d.DataFlow!=DataFlow.Render)throw new Exception("所选声卡不可用");
   using var reader=new AudioFileReader(file);using var output=new WasapiOut(d,AudioClientShareMode.Shared,true,100);output.Init(reader);Exception error=null;output.PlaybackStopped+=(_,a)=>error=a.Exception;

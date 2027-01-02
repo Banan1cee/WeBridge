@@ -6,7 +6,7 @@ import time
 from attachments import bounded_file
 
 
-MAX_WAIT = 2.0
+MAX_WAIT = 12.0
 RECHECK_IMAGE = re.compile(r'原图|高清图|看不清|看清[了吗没]?|能看[到见]了?[吗么]|再看(?:看)?(?:这|那|上)?张?图|'
                            r'放大(?:看|这|那|图片)|图[里上中]|[这那上]张图|刚才的图|图片.{0,6}(?:模糊|清晰|太糊)')
 

@@ -399,22 +399,6 @@ class FolderAutosave:
                         item = self._import_to_cache(src_path, chat, rk)
                         if item:
                             entries[idx] = (job, item)
-        # If all native/decrypted and UIA failed, try native get_attachment once per missing row (bounded).
-        still_missing = [job for job, item in entries if item is None]
-        # A burst is capped at four images.  Trying only the first two made
-        # the third/fourth image disappear whenever UIA saved the earlier ones
-        # but native decryption was the only remaining route.
-        for job in still_missing[:max_images]:
-            row = self._row_msg(chat, job['row_key'])
-            if row:
-                try:
-                    att = self.rt.get_attachment(dict(row, username=chat), 'image')
-                except Exception:
-                    att = None
-                if att and att.get('path'):
-                    for idx, (j2, it2) in enumerate(entries):
-                        if j2['row_key'] == job['row_key']:
-                            entries[idx] = (j2, dict(att))
         entries = [(j, it) for j, it in entries if it is not None]
         if not entries:
             n = len(batch)

@@ -220,6 +220,13 @@ class WeBridge(BridgeRuntime):
     def get_attachment(self, msg, kind):
         from receiver_mixin import run_media_with_timeout
 
+        # Image understanding is intentionally saved-image-only.  Do not fall
+        # back to encrypted media-cache reads, key discovery, or screenshots.
+        # The folder_autosave hook owns the explicit UIA Save As route.
+        if kind == 'image':
+            bridge.log('图片附件跳过媒体缓存：仅允许另存到看图文件夹后识别')
+            return None
+
         cache = DATA / 'media-cache'
         digest = sha256(repr((self.db.wxid, msg['username'], msg.get('shard'), msg['local_id'])).encode()).hexdigest()
         dest = make_directory(cache / digest)
@@ -382,15 +389,21 @@ class WeBridge(BridgeRuntime):
                         self.recent_images.items.pop(image_key, None)
                 if kind == 'image' and mention_required:
                     msg = dict(msg, passive_image=True)
-                try:
-                    attachment = self.get_attachment(msg, kind)
-                except (OSError, RuntimeError, ValueError):
+                # Images are handled by FolderAutosave below.  Calling the
+                # generic attachment reader here would re-enable the old
+                # media-key/decrypt route before the safe Save As hook runs.
+                if kind == 'image' and getattr(self, 'folder_autosave', None) is not None:
                     attachment = None
+                else:
+                    try:
+                        attachment = self.get_attachment(msg, kind)
+                    except (OSError, RuntimeError, ValueError):
+                        attachment = None
                 if attachment:
                     content = '收到微信' + ('图片' if kind == 'image' else '文件') + '附件。'
                 else:
                     print('WEBRIDGE: 附件读取未完成，请确认微信已下载对应消息。', flush=True)
-                    if mention_required and kind != 'file':
+                    if mention_required and kind not in ('file', 'image'):
                         return
                     content = '微信收到了附件消息，但没有取得文件。请在电脑微信完成下载，再引用原消息追问。'
             elif msg.get('type') == '语音':

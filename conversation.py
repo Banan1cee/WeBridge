@@ -1822,6 +1822,9 @@ class ConversationService:
             control.authorized = authorized
         control.capability = capability
         trigger = details_row.get('groupTrigger')
+        if details_row.get('affinityAnnoy'):
+            self.finish_turn(row, control, '你很烦', 'completed')
+            return
         if trigger in ('dismiss', 'bare'):
             self.finish_turn(row, control, '好的，我先不打扰了。' if trigger == 'dismiss' else '在，怎么啦？', 'completed')
             return

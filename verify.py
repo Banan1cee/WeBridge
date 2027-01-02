@@ -2781,23 +2781,12 @@ bridge._pat_self_names = lambda chat: ['John Smith']
 bridge.db.get_nickname.return_value = 'friend'
 from PIL import Image
 from pathlib import Path
-def fake_image(chat, lid, save_dir, shard, tier):
-    assert (chat,lid,shard,tier) == ('p',23,'s','full')
-    path = Path(save_dir) / 'fixture_h.png'
-    Image.new('RGB', (384, 512), 'blue').save(path)
-    return str(path)
 media = Mock()
-media.download_image.side_effect = fake_image
 bridge._get_media = lambda: media
 bridge.image_ui_fallback = Mock(side_effect=AssertionError('unexpected preview'))
 image_msg = dict(username='p',local_id=23,shard='s')
-assert bridge.get_attachment(image_msg,'image')['name']=='fixture_h.png'
-media.download_image.assert_called_once()
-media.download_image.side_effect = None
-media.download_image.return_value = None
-with patch.object(entry,'settings_at', return_value={'imageWait':0}):
-    assert bridge.get_attachment(image_msg,'image') is None
-assert media.download_image.call_count == 2
+assert bridge.get_attachment(image_msg,'image') is None
+media.download_image.assert_not_called()
 bridge.image_ui_fallback.assert_not_called()
 bridge.db._run_msg_query.return_value = [{'local_id': 23, 'shard': 's'}]
 bridge.get_attachment = Mock(return_value={'path': 'fake.png', 'name': 'fake.png'})
